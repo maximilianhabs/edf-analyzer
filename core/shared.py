@@ -1026,6 +1026,19 @@ def epoch_nav(edf, key, label="EEG", epoch_sec=None):
         st.session_state[key] = 0
     ep = min(st.session_state[key], n_eps - 1)
     st.session_state[key] = ep
+
+    # Der Slider teilt sich den Zustand `key` mit den Pfeiltasten. Weil Streamlit bei
+    # gesetztem Widget-`key` den gespeicherten Zustand gegenüber dem übergebenen `value`
+    # bevorzugt, behielt der Slider nach einem Knopfdruck seinen alten Wert; der Abgleich
+    # weiter unten schlug dann an und setzte die gerade gewählte Epoche sofort zurück — der
+    # Sprung von Epoche 1 auf 2 misslang dadurch (User-Fund 2026-12-01, Bug seit 06/2026;
+    # dieselbe Ursache wie in views/ecg_hrv.py::_ecg_nav_bar).
+    # Jeder Knopf zieht den Slider deshalb über `_set_ep` mit. Den Slider nur an die Knöpfe
+    # anzugleichen genügt NICHT — das würde umgekehrt jede Slider-Bewegung des Nutzers
+    # sofort wieder überschreiben.
+    def _set_ep(new_ep: int):
+        st.session_state[key] = new_ep
+
     t_s = ep * e_sec
     t_e = t_s + e_sec
     pct = (ep + 1) / n_eps * 100
@@ -1044,12 +1057,12 @@ div[data-testid="stHorizontalBlock"]:has(> div > div > button[kind="secondary"])
     with c_first:
         if st.button("⏮", key=f"{key}_first", disabled=(ep == 0),
                      help=tr("shared.first_epoch_tooltip"), use_container_width=True):
-            st.session_state[key] = 0
+            _set_ep(0)
             st.rerun()
     with c_prev:
         if st.button("◀", key=f"{key}_prev", disabled=(ep == 0),
                      help=tr("shared.prev_epoch_tooltip"), use_container_width=True):
-            st.session_state[key] -= 1
+            _set_ep(ep - 1)
             st.rerun()
     with c_info:
         st.markdown(
@@ -1066,16 +1079,21 @@ div[data-testid="stHorizontalBlock"]:has(> div > div > button[kind="secondary"])
     with c_next:
         if st.button("▶", key=f"{key}_next", disabled=(ep >= n_eps - 1),
                      help=tr("shared.next_epoch_tooltip"), use_container_width=True):
-            st.session_state[key] += 1
+            _set_ep(ep + 1)
             st.rerun()
     with c_last:
         if st.button("⏭", key=f"{key}_last", disabled=(ep >= n_eps - 1),
                      help=tr("shared.last_epoch_tooltip"), use_container_width=True):
-            st.session_state[key] = n_eps - 1
+            _set_ep(n_eps - 1)
             st.rerun()
 
+    # Key enthält bewusst die aktuelle Epoche: so ist der Slider nach jedem Epochenwechsel
+    # ein NEUES Widget und übernimmt `value`. Mit festem Key behielte er seinen alten Wert
+    # (Streamlit bevorzugt den gespeicherten Zustand), der Abgleich darunter schlüge an und
+    # setzte die gerade per Knopf gewählte Epoche sofort zurück — der Sprung von Epoche 1
+    # auf 2 misslang dadurch (User-Fund 2026-12-01, Bug seit 06/2026).
     new_ep = safe_slider(tr("shared.epoch_select_label", label=label), 1, n_eps, ep + 1,
-                         key=f"{key}_slider_{e_sec}", label_visibility="collapsed")
+                         key=f"{key}_slider_{e_sec}_{ep}", label_visibility="collapsed")
     if new_ep - 1 != ep:
         st.session_state[key] = new_ep - 1
         st.rerun()

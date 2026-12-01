@@ -1028,6 +1028,19 @@ def render():
     # ── Wiederverwendbare Navigationsleiste ───────────────────────────────────
     _n_eps_ecg = max(1, int(edf["duration_s"] // EPOCH_SEC))
 
+    # Der Epochen-Slider gehört zur OBEREN Leiste, teilt sich den Zustand `ep_ecg` aber mit
+    # den Pfeiltasten BEIDER Leisten. Weil Streamlit bei gesetztem `key` den gespeicherten
+    # Widget-Zustand gegenüber dem übergebenen `value` bevorzugt, behielt der Slider nach
+    # einem Knopfdruck seinen alten Wert; der Abgleich am Ende von `_ecg_nav_bar` schlug dann
+    # an und setzte die gerade gewählte Epoche sofort zurück — sichtbar als Rücksprung auf
+    # Epoche 1, aus dem man nicht herauskam (User-Fund 2026-12-01, Bug seit 06/2026).
+    # Lösung: jeder Knopf zieht den Slider über `_set_ep_ecg` mit, dann stimmen beide immer
+    # überein. Ein Abgleich, der nur den Slider an die Knöpfe angleicht, genügt NICHT — er
+    # würde umgekehrt eine Slider-Bewegung des Nutzers sofort wieder überschreiben.
+    def _set_ep_ecg(new_ep: int):
+        """Epoche setzen. Der Slider zieht über seinen epochenabhängigen Key automatisch mit."""
+        st.session_state.ep_ecg = new_ep
+
     def _ecg_nav_bar(loc: str, include_slider: bool = True):
         """Epoch-Navigation + Sensitivitäts-Kontrolle. loc='top'|'bottom' für eindeutige Keys."""
         _n  = _n_eps_ecg
@@ -1043,11 +1056,11 @@ def render():
         with cf:
             if st.button("⏮", key=f"en_first_{loc}", disabled=(_ep == 0),
                          help="Erste Epoche", use_container_width=True):
-                st.session_state.ep_ecg = 0; st.rerun()
+                _set_ep_ecg(0); st.rerun()
         with cp:
             if st.button("◀", key=f"en_prev_{loc}", disabled=(_ep == 0),
                          help="−10 s", use_container_width=True):
-                st.session_state.ep_ecg = _ep - 1; st.rerun()
+                _set_ep_ecg(_ep - 1); st.rerun()
         with ci:
             st.markdown(
                 f"<div style='text-align:center;padding:10px 6px 8px;"
@@ -1064,11 +1077,11 @@ def render():
         with cn:
             if st.button("▶", key=f"en_next_{loc}", disabled=(_ep >= _n - 1),
                          help="+10 s", use_container_width=True):
-                st.session_state.ep_ecg = _ep + 1; st.rerun()
+                _set_ep_ecg(_ep + 1); st.rerun()
         with cl:
             if st.button("⏭", key=f"en_last_{loc}", disabled=(_ep >= _n - 1),
                          help="Letzte Epoche", use_container_width=True):
-                st.session_state.ep_ecg = _n - 1; st.rerun()
+                _set_ep_ecg(_n - 1); st.rerun()
         with csm:
             _prev_s = f"→ ±{_SENS_OPTIONS[max(0, _si-1)]:.3g} mV" if _si > 0 else ""
             if st.button("−", key=f"en_sm_{loc}", disabled=(_si == 0),
@@ -1091,10 +1104,18 @@ def render():
                 st.session_state.ecg_sens_idx += 1; st.rerun()
 
         if include_slider:
+            # Der Key enthält bewusst die aktuelle Epoche. Damit ist der Slider nach jedem
+            # Epochenwechsel ein NEUES Widget und übernimmt `value` — ein Widget mit festem
+            # Key würde stattdessen seinen alten Wert behalten (Streamlit bevorzugt den
+            # gespeicherten Zustand), der Abgleich darunter schlüge an und setzte die gerade
+            # per Knopf gewählte Epoche sofort zurück. Genau das war der Rücksprung auf
+            # Epoche 1 (User-Fund 2026-12-01, Bug seit 06/2026).
+            # Den Zustand stattdessen im Knopf zu überschreiben geht NICHT: die untere
+            # Navigationsleiste läuft nach dem Slider, und Streamlit verbietet Schreibzugriff
+            # auf einen Widget-Key nach dessen Instanziierung (StreamlitAPIException).
             _new_ep = safe_slider(
-                "Epoche direkt anspringen", 1, _n,
-                min(st.session_state.get("ep_ecg", 0), _n - 1) + 1,
-                key=f"ep_ecg_slider_{EPOCH_SEC}",
+                "Epoche direkt anspringen", 1, _n, _ep + 1,
+                key=f"ep_ecg_slider_{EPOCH_SEC}_{_ep}",
                 label_visibility="collapsed",
             )
             if _new_ep - 1 != _ep:
