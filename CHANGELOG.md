@@ -5,6 +5,57 @@ Format angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.0.0/).
 
 ## [Unreleased]
 
+### Neu — Form der Punktwolke als eigene Stufe, und ein harter HRV-Vorbehalt (01.12.2026)
+
+Anlass war eine Aufnahme, bei der die Seite „Vorhofflimmern · Grenzbereich" anzeigte und ein
+Drittel der RR-Intervalle verwarf, während der Poincaré-Plot ein propellerförmiges Muster
+zeigte: eine dichte Zentralwolke und davon abgehend drei Arme bei etwa 3, 6 und 10 Uhr.
+
+Nachgemessen an dieser Aufnahme (10 min, POL X1, 825 R-Zacken): die drei Arme sind mit 141,
+140 und 135 Punkten nahezu gleich besetzt und enthalten 90 % aller Punkte außerhalb des
+Zentrums; die Felder kurz→kurz und lang→lang, die Vorhofflimmern füllt, halten 3 %. Das ist
+die Signatur von Extrasystolen, nicht von Vorhofflimmern — jede einzelne Extrasystole mit
+nachfolgender Pause setzt zwangsläufig genau einen Punkt in jedes der drei Felder, weshalb
+die drei Zahlen gleich sein müssen. Die Ektopie-Erkennung fand hier 148 Ereignisse (18 % der
+Schläge), alle mit schmalem QRS. Der CosEn-Median lag bei −1,67 und damit praktisch auf dem
+Literaturwert für Sinusrhythmus mit Ektopie (−1,7).
+
+- **Stufe②c — Form der Punktwolke** (`analysis/poincare_morphology.py`, neu): zählt die
+  Besetzung eines 3×3-Rasters relativ zum Median-RR und unterscheidet „Zentralwolke mit drei
+  gleich starken Armen" (Extrasystolen), „diffuse, ungerichtete Wolke" (mit Vorhofflimmern
+  vereinbar) und „schmale Wolke". Eigene Evidenzquelle neben CosEn, das nur misst, WIE
+  unregelmäßig eine Serie ist, nicht WIE sie unregelmäßig ist.
+- **Das Label „Grenzbereich" ist weg.** Es stand unter der Überschrift „Vorhofflimmern" und
+  las sich damit als Vorstufe zum Vorhofflimmern. Der Bereich −2,0 bis −1,4 ist aber der
+  Bereich für Sinusrhythmus MIT EKTOPIE; ein Treffer dort spricht für Extrasystolen und gegen
+  Vorhofflimmern. Jetzt: „eher Ektopie", mit entsprechend umgeschriebener Begründung.
+- **HRV-Verwertbarkeit** wird auf der Seite EKG & HRV geprüft und benannt: über 5 %
+  ausgeschlossener RR-Intervalle „eingeschränkt", über 15 % „nicht verwertbar". Im Anlassfall
+  waren es 35,8 % — die Seite zeigte danach SDNN 53,5 ms, als wäre das ein Messwert wie jeder
+  andere (ungefiltert 243,9 ms; die Differenz ist allein die Bereinigung). Ausgeschlossene
+  Extrasystolen sind keine Artefakte, sondern echte Schläge; der Hinweis sagt das ausdrücklich.
+  Die Zahlen werden weiterhin berechnet und angezeigt, aber nicht mehr kommentarlos.
+
+Die Schwellen der Formerkennung sind an vier Aufnahmen kalibriert (der Anlassfall, die
+synthetische VHF- und die synthetische Normal-Fixture, eine weitere reale Aufnahme) und als
+eigene Konvention gekennzeichnet, nicht als Literaturwerte. Die 5-%-Grenze für ausgeschlossene
+Intervalle ist in der Praxis verbreitet, ließ sich aber in keiner Primärquelle belegen und ist
+deshalb im Code ausdrücklich als eigene, konservative Setzung benannt. Der „diffus"-Zweig hat
+bislang nur die synthetische Fixture als Anker — vor Vertrauen darauf gehört ein echter
+Vorhofflimmern-Fall durchgerechnet. 25 neue Tests.
+
+### Behoben — Epochen-Navigation sprang auf Epoche 1 zurück (01.12.2026)
+
+Auf der Seite EKG & HRV führte die untere Navigationsleiste (unter „QRS-Erkennung — aktuelle
+Epoche mit erkannten R-Peaks“) beim Weiterklicken zurück auf Epoche 1 und blieb dort; im
+EEG-Viewer trat dasselbe beim Epochenwechsel auf. Ursache: Streamlit bevorzugt bei gesetztem
+Widget-`key` den gespeicherten Zustand gegenüber dem übergebenen `value`. Der Slider behielt
+nach einem Knopfdruck seinen alten Wert, der Abgleich „hat der Nutzer den Slider bewegt?“
+schlug deshalb an und überschrieb die gerade gewählte Epoche sofort wieder. Der Slider-Key
+enthält jetzt die aktuelle Epoche; damit ist er nach jedem Wechsel ein neues Widget und
+übernimmt `value`, während eine echte Slider-Bewegung weiterhin greift. Der Fehler bestand
+seit 06/2026 (git blame) und war nicht durch die Polaritäts-Änderung entstanden.
+
 ### Behoben — EKG-Polarität war je nach Seite verschieden (26.11.2026)
 
 Dieselbe Aufnahme erschien in der Kanal-Identifikation und im Rhythmus-Screening invertiert

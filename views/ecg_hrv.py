@@ -1178,6 +1178,36 @@ def render():
         "Seite (Seitenmenü) prüfen — dort inkl. Sicherheitsstufe und P-Wellen-Nachweis."
     )
 
+    # ── Verwertbarkeit der HRV-Maße ─────────────────────────────────────────────────────────
+    # Dies ist KEINE Dopplung des Rhythmus-Screenings (dort: welcher Rhythmus liegt vor).
+    # Hier geht es um eine Eigenschaft DIESER Seite: wie viele RR-Intervalle ihre eigene
+    # Bereinigung entfernt hat. HRV-Zeit- und Frequenzmaße sind über NN-Intervalle definiert,
+    # also Abstände zwischen zwei normalen Sinusschlägen. Eine Extrasystole und ihre Pause
+    # sind keine NN-Intervalle und müssen weg — nur wird die Reihe mit jedem entfernten
+    # Intervall lückenhafter. Ab einem gewissen Anteil misst das Ergebnis nicht mehr die
+    # autonome Modulation, sondern wie die Lücken gefüllt wurden.
+    # Anstoß des Nutzers 01.12.2026 an einer Aufnahme mit 148 Extrasystolen: dort wurden
+    # 35,8 % der Intervalle entfernt, und die Seite zeigte danach SDNN 53,5 ms, als wäre das
+    # ein Messwert wie jeder andere (roh: 243,9 ms — die Differenz ist allein die Bereinigung).
+    from analysis.poincare_morphology import hrv_validity
+    _n_raw = len(rr_data["rr_ms_raw"])
+    _excl_pct = (100.0 * (1.0 - len(rr_ms) / _n_raw)) if _n_raw else float("nan")
+    _val = hrv_validity(_excl_pct)
+    if _val["level"] != "ok":
+        render_banner(
+            "danger" if _val["level"] == "nicht_verwertbar" else "warning",
+            ("HRV-Maße dieser Aufnahme sind nicht verwertbar"
+             if _val["level"] == "nicht_verwertbar"
+             else "HRV-Maße dieser Aufnahme nur eingeschränkt verwertbar"),
+            # `render_banner` setzt den Text als HTML, nicht als Markdown — `**fett**` würde
+            # wörtlich erscheinen. Und `note` wiederholt den Titel, steht hier also nicht.
+            " ".join(_val["reasons"]) +
+            " Die Zahlen werden weiterhin berechnet und angezeigt, dürfen aber nicht als Maß "
+            "der autonomen Regulation gedeutet werden.<br>Häufige Extrasystolen erzeugen genau "
+            "dieses Bild: die entfernten Intervalle sind echte Schläge, keine Artefakte. "
+            "Welcher Rhythmus dahintersteht, klärt die Seite <b>Rhythmus-Screening</b> (dort "
+            "auch die Form der Punktwolke, Stufe②c).")
+
     # ── Abdeckungs-Warnung ────────────────────────────────────────────────────────────────
     # Der gefährlichste Fehlerfall der HRV-Kette: der Detektor findet über einen längeren
     # Abschnitt gar nichts, das Ergebnis sieht trotzdem plausibel aus. Nachgewiesen für

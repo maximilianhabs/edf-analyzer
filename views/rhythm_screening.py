@@ -268,7 +268,14 @@ def render():
     # ── Mehrstufiger Ablauf sichtbar machen (User-Feedback 2026-08-08) ────────
     n_good_seg = sum(1 for s in sqi if s["good"])
     _step2_status = {"afib_verdaechtig": (status_dot("danger"), "#c0392b", "Verdacht"),
-                     "ektopie_richtung": (status_dot("warning"), "#e67e22", "Grenzbereich"),
+                     # NICHT "Grenzbereich": Diese Zone unter der Überschrift "Vorhofflimmern"
+                     # liest sich dann als "Vorhofflimmern, Grenzbereich" — also als Vorstufe
+                     # zum VHF. Sie ist aber etwas anderes. Der Literaturbereich −2,0 bis −1,4
+                     # ist der Bereich für SINUSRHYTHMUS MIT EKTOPIE (Median −1,7), nicht ein
+                     # Zwischenraum auf dem Weg zum VHF. Ein Treffer hier spricht FÜR
+                     # Extrasystolen und GEGEN Vorhofflimmern (Anstoß des Nutzers 01.12.2026
+                     # an einer Aufnahme mit 148 SVES, CosEn-Median −1,67).
+                     "ektopie_richtung": (status_dot("warning"), "#e67e22", "eher Ektopie"),
                      "normal": (status_dot("success"), "#27ae60", "unauffällig"),
                      "nicht_auswertbar": (status_dot("neutral"), "#7f8c8d", "n. auswertbar")}[rhythm["verdict"]]
     if rhythm["verdict"] == "afib_verdaechtig":
@@ -318,10 +325,15 @@ def render():
                        f"{status_dot('danger' if rhythm.get('pwave_contradiction') else 'info')} "
                        f"{rhythm['pwave_note']}</div>")
     elif rhythm["verdict"] == "ektopie_richtung":
-        _col, _lbl = "#e67e22", f"{status_dot('warning')} Erhöhte Rhythmus-Variabilität"
-        _detail = (f"CosEn-Median {rhythm['median_cosen']:.2f} — im Übergangsbereich zwischen "
-                   "normal und AFib-artig. Kein klarer AFib-Verdacht, aber unregelmäßiger als "
-                   "ein typischer Sinusrhythmus.")
+        _col, _lbl = "#e67e22", (f"{status_dot('warning')} Erhöhte Rhythmus-Variabilität — "
+                                 "eher Extrasystolen als Vorhofflimmern")
+        _detail = (f"CosEn-Median {rhythm['median_cosen']:.2f}. Das ist nicht einfach ein "
+                   "Zwischenwert auf dem Weg zum Vorhofflimmern, sondern der Literaturbereich "
+                   "für <b>Sinusrhythmus mit Ektopie</b> (−2,0 bis −1,4, Median −1,7; Sarkar "
+                   "et al., Physiol Meas 2015;36:1873). Unregelmäßiger als ein glatter "
+                   "Sinusrhythmus, aber mit einer Signatur, die für vereinzelte oder gehäufte "
+                   "Extrasystolen auf regelmäßigem Grundrhythmus spricht und gegen "
+                   "Vorhofflimmern. Die Form der Punktwolke unten trennt das weiter.")
     elif rhythm["verdict"] == "normal":
         _col, _lbl = "#27ae60", f"{status_dot('success')} Unauffälliger Rhythmus"
         _detail = f"CosEn-Median {rhythm['median_cosen']:.2f} — im Normal-Sinusrhythmus-Bereich."
@@ -359,6 +371,28 @@ def render():
             f"<b>Stufe②b — P-Wellen-Nachweis (Schlag-Summation):</b> {_pw_overall[1]} "
             f"(Median-Kohärenz {_pw_median:.2f} über {len(_pw_cohs)} Fenster). Details & "
             "Diagramm im Fenster-Navigator unten.</div>", unsafe_allow_html=True)
+
+    # Stufe②c — Form der Punktwolke. Eigene Evidenzquelle: CosEn misst, WIE unregelmäßig eine
+    # Serie ist, nicht WIE sie unregelmäßig ist. Gehäufte Extrasystolen und Vorhofflimmern
+    # können denselben CosEn-Wert erzeugen, sehen im Poincaré-Plot aber verschieden aus.
+    from analysis.poincare_morphology import describe as poincare_describe
+    _rr_all = np.diff(peaks) / fs * 1000.0
+    _morph = poincare_describe(_rr_all)
+    if _morph["pattern"] != "unbestimmt" or _morph["note"]:
+        _m_col = {"zentral_mit_armen": "#e67e22", "diffus": "#c0392b",
+                  "schmal": "#27ae60", "unbestimmt": "#7f8c8d"}[_morph["pattern"]]
+        _m_dot = {"zentral_mit_armen": "warning", "diffus": "danger",
+                  "schmal": "success", "unbestimmt": "neutral"}[_morph["pattern"]]
+        _m_lbl = {"zentral_mit_armen": "Zentralwolke mit drei gerichteten Armen "
+                                       "(propellerförmig) — Extrasystolen-Muster",
+                  "diffus": "Diffuse, ungerichtete Punktwolke — mit Vorhofflimmern vereinbar",
+                  "schmal": "Schmale Punktwolke",
+                  "unbestimmt": "Form nicht eindeutig"}[_morph["pattern"]]
+        st.markdown(
+            f"<div style='background:{_m_col}0d;border-left:4px solid {_m_col};"
+            f"border-radius:8px;padding:10px 14px;margin-top:10px;font-size:13px'>"
+            f"{status_dot(_m_dot)} <b>Stufe②c — Form der Punktwolke:</b> {_m_lbl}<br>"
+            f"<span style='color:#555'>{_morph['note']}</span></div>", unsafe_allow_html=True)
 
     st.markdown(
         f"<div style='font-size:12px;color:#888;margin-top:8px'>Signalqualität: "
