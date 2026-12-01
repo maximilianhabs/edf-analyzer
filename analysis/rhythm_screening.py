@@ -153,7 +153,8 @@ def classify_afib_risk(sig: np.ndarray, r_peaks: np.ndarray, fs: float,
 
 
 def combine_with_pwave(rhythm: dict, pwave_median_coherence: float, pwave_n_windows: int,
-                        min_windows: int = 3) -> dict:
+                        min_windows: int = 3,
+                        pwave_median_control: float = float("nan")) -> dict:
     """Kombiniert das CosEn-Verdikt mit der P-Wellen-Kohärenz (Stufe②b, `analysis/
     p_wave_analysis.py`) — zwei UNABHÄNGIGE Evidenzquellen für dieselbe Frage (User-Anstoß
     2026-08-08: "wer eine saubere, sichere P-Welle hat, hat eher kein AFib").
@@ -168,14 +169,24 @@ def combine_with_pwave(rhythm: dict, pwave_median_coherence: float, pwave_n_wind
       plus explizites Widerspruchs-Flag für die UI.
     - Dazwischen (0,35–0,6, "eingeschränkt beurteilbar") → neutral, keine Änderung.
 
+    NEU 01.12.2026 — Rauschsperre: Eine niedrige P-Kohärenz kann auch einfach heißen, dass die
+    Spur in ihren niederamplitudigen Anteilen nichts Reproduzierbares zeigt. Dann ist sie KEINE
+    Evidenz über den Vorhof und darf den Verdacht nicht verstärken. Entschieden wird das über
+    das ST-Kontrollfenster (`pwave_median_control`, siehe `analysis/p_wave_analysis.py`):
+    bricht es genauso ein wie das P-Fenster, bleibt die Confidence unverändert. Anlass war eine
+    Aufnahme mit P-Fenster 0,37 bei Kontrollfenster 0,44, in der genau diese Anhebung falsch
+    gewesen wäre (siehe [[project_edf_nebenbefunde]]). Der Gegenfall mit P 0,12 bei Kontrolle
+    0,97 wird weiterhin als echter Befund gewertet.
+
     Rückgabe: Kopie von `rhythm`, ergänzt um `confidence` (ggf. angepasst), `pwave_note` (str),
-    `pwave_contradiction` (bool).
+    `pwave_contradiction` (bool), `pwave_noise_limited` (bool).
     """
-    from analysis.p_wave_analysis import COH_VISIBLE, COH_UNCERTAIN
+    from analysis.p_wave_analysis import COH_VISIBLE, COH_UNCERTAIN, noise_limited
 
     out = dict(rhythm)
     out["pwave_note"] = None
     out["pwave_contradiction"] = False
+    out["pwave_noise_limited"] = False
 
     if rhythm.get("verdict") != "afib_verdaechtig" or pwave_median_coherence != pwave_median_coherence:
         return out
@@ -187,6 +198,18 @@ def combine_with_pwave(rhythm: dict, pwave_median_coherence: float, pwave_n_wind
     _levels = ["verdacht", "wahrscheinlich", "gesichert"]
     cur = rhythm.get("confidence") or "verdacht"
     idx = _levels.index(cur) if cur in _levels else 0
+
+    if noise_limited(pwave_median_coherence, pwave_median_control):
+        out["pwave_noise_limited"] = True
+        out["pwave_note"] = (
+            f"P-Welle nicht abgrenzbar (Median-Kohärenz {pwave_median_coherence:.2f}) — aber "
+            f"das ST-Kontrollfenster ist mit {pwave_median_control:.2f} ebenso inkohärent. "
+            "Diese Spur zeigt in ihren niederamplitudigen Anteilen generell nichts "
+            "Reproduzierbares, der Befund sagt deshalb nichts über den Vorhof. Die "
+            "Sicherheitsstufe bleibt unverändert. Eine nicht nachweisbare P-Welle ist hier "
+            "kein Nachweis einer fehlenden P-Welle.")
+        out["confidence"] = cur
+        return out
 
     if pwave_median_coherence < COH_UNCERTAIN:
         idx = min(idx + 1, len(_levels) - 1)

@@ -26,7 +26,10 @@ from core.shared import (get_edf_or_stop, section_header, render_banner, status_
 from analysis.ecg_quality import sqi_segments
 from analysis.rhythm_screening import classify_afib_risk, combine_with_pwave
 from analysis.ectopy_detection import ectopy_summary
-from analysis.p_wave_analysis import bandpass_ecg, analyze_window as p_analyze_window, P_WIN
+from analysis.p_wave_analysis import (bandpass_ecg, analyze_window as p_analyze_window, P_WIN,
+                                      CONTROL_WIN, noise_limited as p_noise_limited)
+from analysis.poincare_morphology import SHORT, LONG, classify_intervals as poincare_classify
+from core.design_tokens import DANGER, TEXT_SECONDARY
 
 WIN_S = 60.0  # 1-Minuten-Fenster (User-Feedback 2026-08-08: 2 Minuten zu dicht für einzelne QRS)
 
@@ -252,14 +255,20 @@ def render():
     # P-Welle hat, hat eher kein AFib" — als ZWEITE, unabhängige Evidenzquelle in die
     # Sicherheitsstufe einspeisen, nicht nur informativ danebenstellen). Läuft weiterhin
     # IMMER, nicht nur bei AFib-Verdacht (Visualisierung im Fenster-Navigator unten).
-    _pw_cohs, _pw_verdicts = [], []
+    _pw_cohs, _pw_verdicts, _pw_ctrls = [], [], []
     for _w in rhythm["windows"]:
         _pr = p_analyze_window(sig_filt, peaks, fs, _w["t0"], _w["t1"])
         if _pr and _pr["coherence"] == _pr["coherence"]:
             _pw_cohs.append(_pr["coherence"]); _pw_verdicts.append(_pr["verdict"])
+            if _pr["control_coherence"] == _pr["control_coherence"]:
+                _pw_ctrls.append(_pr["control_coherence"])
     _pw_median = float(np.median(_pw_cohs)) if _pw_cohs else float("nan")
+    # ST-Kontrollfenster: trennt "keine Vorhofaktivität" von "Spur zu verrauscht" (01.12.2026).
+    _pw_ctrl_median = float(np.median(_pw_ctrls)) if _pw_ctrls else float("nan")
+    _pw_noise_limited = p_noise_limited(_pw_median, _pw_ctrl_median)
     if rhythm["verdict"] == "afib_verdaechtig":
-        rhythm = combine_with_pwave(rhythm, _pw_median, len(_pw_cohs))
+        rhythm = combine_with_pwave(rhythm, _pw_median, len(_pw_cohs),
+                                    pwave_median_control=_pw_ctrl_median)
 
     ectopy = None
     if rhythm["verdict"] != "afib_verdaechtig":
@@ -361,16 +370,37 @@ def render():
     # Stufe②b — P-Wellen-Kohärenz-Zusammenfassung (bereits weiter oben berechnet + in die
     # Confidence eingespeist, falls AFib-Verdacht — hier nur noch die Anzeige).
     if _pw_cohs:
-        _pw_overall = {"sichtbar": (status_dot("success"), "P-Welle über die Aufnahme überwiegend sichtbar"),
-                       "eingeschraenkt": (status_dot("warning"), "P-Welle eingeschränkt beurteilbar"),
-                       "nicht_abgrenzbar": (status_dot("danger"), "P-Welle überwiegend NICHT abgrenzbar — "
-                                            "stützt AFib-Verdacht zusätzlich")}[
-            "sichtbar" if _pw_median >= 0.6 else ("eingeschraenkt" if _pw_median >= 0.35 else "nicht_abgrenzbar")]
-        st.markdown(
-            f"<div style='font-size:12px;color:#555;margin-top:8px'>{_pw_overall[0]} "
-            f"<b>Stufe②b — P-Wellen-Nachweis (Schlag-Summation):</b> {_pw_overall[1]} "
-            f"(Median-Kohärenz {_pw_median:.2f} über {len(_pw_cohs)} Fenster). Details & "
-            "Diagramm im Fenster-Navigator unten.</div>", unsafe_allow_html=True)
+        if _pw_noise_limited:
+            # Rauschbegrenzt: das ST-Kontrollfenster bricht genauso ein wie das P-Fenster.
+            # Dann ist über den Vorhof nichts gesagt — und dieser Fall muss sich deutlich von
+            # einem echten "P fehlt"-Befund unterscheiden, weil er gegenteilig zu lesen ist.
+            st.markdown(
+                f"<div style='background:#7f8c8d12;border-left:4px solid #7f8c8d;"
+                f"border-radius:8px;padding:10px 14px;margin-top:10px;font-size:13px'>"
+                f"{status_dot('neutral')} <b>Stufe②b — P-Wellen-Nachweis: nicht beurteilbar "
+                f"(rauschbegrenzt)</b><br><span style='color:#555'>Die P-Welle ist nicht "
+                f"abgrenzbar (Median-Kohärenz {_pw_median:.2f} über {len(_pw_cohs)} Fenster) — "
+                f"aber das ST-Kontrollfenster ({CONTROL_WIN[0]:.0f} bis {CONTROL_WIN[1]:.0f} ms "
+                f"nach R) ist mit {_pw_ctrl_median:.2f} ebenso inkohärent. Das ST-Segment "
+                "gehört zur Kammererregung und ist bei jedem Rhythmus fest an das QRS "
+                "gekoppelt; bricht es mit ein, zeigt diese Spur in ihren niederamplitudigen "
+                "Anteilen generell nichts Reproduzierbares. Der Befund sagt deshalb nichts "
+                "über den Vorhof und wird <b>nicht</b> als Hinweis auf Vorhofflimmern "
+                "gewertet. Eine nicht nachweisbare P-Welle ist kein Nachweis einer fehlenden "
+                "P-Welle — dafür braucht es ein 12-Kanal-EKG.</span></div>",
+                unsafe_allow_html=True)
+        else:
+            _pw_overall = {"sichtbar": (status_dot("success"), "P-Welle über die Aufnahme überwiegend sichtbar"),
+                           "eingeschraenkt": (status_dot("warning"), "P-Welle eingeschränkt beurteilbar"),
+                           "nicht_abgrenzbar": (status_dot("danger"), "P-Welle überwiegend NICHT abgrenzbar — "
+                                                "stützt AFib-Verdacht zusätzlich")}[
+                "sichtbar" if _pw_median >= 0.6 else ("eingeschraenkt" if _pw_median >= 0.35 else "nicht_abgrenzbar")]
+            st.markdown(
+                f"<div style='font-size:12px;color:#555;margin-top:8px'>{_pw_overall[0]} "
+                f"<b>Stufe②b — P-Wellen-Nachweis (Schlag-Summation):</b> {_pw_overall[1]} "
+                f"(Median-Kohärenz {_pw_median:.2f} über {len(_pw_cohs)} Fenster; "
+                f"ST-Kontrollfenster {_pw_ctrl_median:.2f} — Spur also belastbar). Details & "
+                "Diagramm im Fenster-Navigator unten.</div>", unsafe_allow_html=True)
 
     # Stufe②c — Form der Punktwolke. Eigene Evidenzquelle: CosEn misst, WIE unregelmäßig eine
     # Serie ist, nicht WIE sie unregelmäßig ist. Gehäufte Extrasystolen und Vorhofflimmern
@@ -393,6 +423,75 @@ def render():
             f"border-radius:8px;padding:10px 14px;margin-top:10px;font-size:13px'>"
             f"{status_dot(_m_dot)} <b>Stufe②c — Form der Punktwolke:</b> {_m_lbl}<br>"
             f"<span style='color:#555'>{_morph['note']}</span></div>", unsafe_allow_html=True)
+
+    # Poincaré-Plot mit markierten Armen: macht die Feldzählung von Stufe②c sichtbar. Dieselbe
+    # Klassifikation (SHORT/LONG mal Median-RR) wie analysis/poincare_morphology.py, kein
+    # zweiter Satz Grenzen. Der Median kommt aus `_morph` (nur gesetzt ab MIN_INTERVALS).
+    _med_rr = _morph["median_rr"]
+    if _med_rr == _med_rr:
+        with st.expander("Poincaré-Plot mit markierten Armen", icon=":material/scatter_plot:",
+                         expanded=False):
+            st.markdown(
+                "Jeder Punkt ist ein RR-Intervall (x) gegen das nächste (y). Eingefärbt ist das "
+                "Feld im 3×3-Raster um den Median-RR, in dem der Punkt liegt — so sieht man, ob "
+                "die drei Arme einer Extrasystole besetzt sind oder die Wolke ungerichtet streut.")
+            _px, _py = _rr_all[:-1], _rr_all[1:]
+            _cls = poincare_classify(_rr_all, _med_rr)
+            _cx, _cy = _cls[:-1], _cls[1:]
+            _arm_cols = ("#e67e22", "#0071e3", "#8e44ad")  # ①, ②, ③ — kräftig, unterscheidbar
+            _m_base = (_cx == "normal") & (_cy == "normal")
+            _m_arms = [(_cx == "normal") & (_cy == "kurz"),
+                       (_cx == "kurz") & (_cy == "lang"),
+                       (_cx == "lang") & (_cy == "normal")]
+            _m_diff = ((_cx == "kurz") & (_cy == "kurz")) | ((_cx == "lang") & (_cy == "lang"))
+            _m_rest = ~(_m_base | _m_arms[0] | _m_arms[1] | _m_arms[2] | _m_diff)
+            _groups = [
+                (_m_base, "Grundrhythmus", TEXT_SECONDARY, 4, 0.35),
+                (_m_rest, "sonstige", "#a9c7e8", 6, 0.8),
+                (_m_arms[0], "① Extrasystole setzt ein (~6 Uhr)", _arm_cols[0], 8, 0.9),
+                (_m_arms[1], "② Extrasystole → Pause (~10 Uhr)", _arm_cols[1], 8, 0.9),
+                (_m_arms[2], "③ nach der Pause zurück im Takt (~3 Uhr)", _arm_cols[2], 8, 0.9),
+                (_m_diff, "ungerichtet (bei Vorhofflimmern besetzt)", DANGER, 8, 0.9),
+            ]
+            _lo = float(_rr_all.min()) * 0.95
+            _hi = float(_rr_all.max()) * 1.05
+            _Sc = go.Scattergl if len(_px) > 5000 else go.Scatter
+            qfig = go.Figure()
+            qfig.add_trace(go.Scatter(x=[_lo, _hi], y=[_lo, _hi], mode="lines",
+                                      line=dict(color="#999", width=1, dash="dash"),
+                                      name="Identität (RR_n+1 = RR_n)", hoverinfo="skip"))
+            for _mask, _name, _col, _size, _op in _groups:
+                qfig.add_trace(_Sc(
+                    x=_px[_mask], y=_py[_mask], mode="markers",
+                    marker=dict(size=_size, color=_col, opacity=_op),
+                    name=f"{_name} (n={int(_mask.sum())})",
+                    hovertemplate="RR_n %{x:.0f} ms → RR_n+1 %{y:.0f} ms<extra></extra>"))
+            for _g in (SHORT * _med_rr, LONG * _med_rr):
+                qfig.add_vline(x=_g, line_color="#888", line_width=0.8, line_dash="dot")
+                qfig.add_hline(y=_g, line_color="#888", line_width=0.8, line_dash="dot")
+            qfig.update_layout(
+                xaxis_title="RR_n (ms)", yaxis_title="RR_n+1 (ms)", height=560,
+                margin=dict(t=10, b=40, l=55, r=10),
+                xaxis=dict(range=[_lo, _hi]),
+                yaxis=dict(range=[_lo, _hi], scaleanchor="x", scaleratio=1),
+                legend=dict(orientation="h", y=-0.18),
+            )
+            st.plotly_chart(qfig, use_container_width=True, key="poincare_arms_canvas")
+            if _morph["arms"]:
+                _arm_n = [a["n"] for a in _morph["arms"]]
+            else:  # Muster "schmal" mit < MIN_OUTER_POINTS: describe() liefert keine Arme
+                _arm_n = [int(m.sum()) for m in _m_arms]
+            _bal = _morph["arm_balance"]
+            _bal_txt = f"{_bal:.2f}" if _bal == _bal else "nicht bestimmt (zu wenige Außenpunkte)"
+            st.caption(
+                "Jede Extrasystole mit nachfolgender Pause setzt zwangsläufig genau einen Punkt in "
+                "jedes der drei Felder ①②③ — bei reiner Ektopie müssen die drei Arme deshalb "
+                "nahezu gleich stark besetzt sein. Hier: "
+                f"① {_arm_n[0]}, ② {_arm_n[1]}, ③ {_arm_n[2]} Punkte, Balance (kleinster/größter "
+                f"Arm) {_bal_txt}. Vorhofflimmern hat keinen Grundrhythmus, von dem abgewichen "
+                "wird: Es besetzt auch die roten Felder (kurz→kurz, lang→lang) und zeigt keine "
+                "gleich starken Arme. Gepunktete Linien = Rastergrenzen bei "
+                f"{SHORT:.2f}· und {LONG:.2f}·Median-RR ({_med_rr:.0f} ms).")
 
     st.markdown(
         f"<div style='font-size:12px;color:#888;margin-top:8px'>Signalqualität: "
@@ -586,9 +685,25 @@ def render():
             pfig.add_trace(go.Scatter(x=_pw["t_ms"], y=_beat, mode="lines",
                                       line=dict(color="#999", width=0.4), opacity=0.35,
                                       hoverinfo="skip", showlegend=False))
+        def _coh_txt(v):
+            return f"{v:.2f}" if v == v else "—"
+        # Streuband: punktweise Median (= Ensemble) ± 1 Standardabweichung über die Einzelschläge.
+        # Ragt die Auslenkung nicht aus dem Band, verschwindet sie im Schlag-zu-Schlag-Rauschen.
+        _band_sd = np.std(_pw["beats"], axis=0)
+        pfig.add_trace(go.Scatter(x=_pw["t_ms"], y=_pw["ensemble"] + _band_sd, mode="lines",
+                                  line=dict(width=0), hoverinfo="skip", showlegend=False))
+        pfig.add_trace(go.Scatter(x=_pw["t_ms"], y=_pw["ensemble"] - _band_sd, mode="lines",
+                                  line=dict(width=0), fill="tonexty",
+                                  fillcolor="rgba(26,82,118,0.20)", hoverinfo="skip",
+                                  name="Streuband (Median ± 1 SD)"))
         pfig.add_vrect(x0=P_WIN[0], x1=P_WIN[1], fillcolor="#27ae60", opacity=0.12, line_width=0,
-                       annotation_text="P-Fenster", annotation_font_size=9,
-                       annotation_font_color="#1e8449")
+                       annotation_text=f"P-Fenster<br>Kohärenz {_coh_txt(_pw['coherence'])}",
+                       annotation_font_size=9, annotation_font_color="#1e8449")
+        pfig.add_vrect(x0=CONTROL_WIN[0], x1=CONTROL_WIN[1], fillcolor="#8e44ad", opacity=0.12,
+                       line_width=0,
+                       annotation_text=("ST-Kontrollfenster<br>Kohärenz "
+                                        f"{_coh_txt(_pw['control_coherence'])}"),
+                       annotation_font_size=9, annotation_font_color="#6c3483")
         pfig.add_vline(x=0, line_color="#c0392b", line_width=1, line_dash="dash")
         pfig.add_trace(go.Scatter(x=_pw["t_ms"], y=_pw["ensemble"], mode="lines",
                                   line=dict(color="#1a5276", width=2.5), name="Ensemble (Median)"))
@@ -612,6 +727,19 @@ def render():
             "für eine zeitlich fixierte, echte P-Welle; niedrig (<0.35) für unkorrelierte "
             "atriale Aktivität (Flimmerwellen), wie bei Vorhofflimmern erwartet. Screening-"
             "Marker, keine Diagnose."
+        )
+        _noise_txt = (
+            " **In diesem Fenster ist die Aussage rauschbegrenzt:** P-Fenster und "
+            "ST-Kontrollfenster sind beide inkohärent, die Spur ist also generell zu "
+            "verrauscht — der niedrige P-Wert sagt hier nichts über den Vorhof."
+            if _pw["noise_limited"] else "")
+        st.caption(
+            "**Streuband** = punktweise Median ± 1 Standardabweichung über die Einzelschläge. "
+            "Ragt die Auslenkung im P-Fenster (grün) nicht aus dem Band heraus, ist eine "
+            "P-Welle in dieser Spur grundsätzlich nicht sicherbar — weder für den Algorithmus "
+            "noch für das Auge. Das ST-Segment (violett) gehört zur Kammererregung und ist bei "
+            "jedem Rhythmus fest an das QRS gekoppelt; ist auch dort die Kohärenz niedrig, "
+            "liegt es an der Signalqualität und nicht am Vorhof." + _noise_txt
         )
 
     # ── Auffällige-Abschnitte-Galerie (User-Feedback 2026-08-08) ────────────────

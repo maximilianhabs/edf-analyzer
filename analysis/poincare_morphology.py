@@ -74,7 +74,7 @@ ECTOPY_CELLS = (("normal", "kurz"), ("kurz", "lang"), ("lang", "normal"))
 DIFFUSE_CELLS = (("kurz", "kurz"), ("lang", "lang"))
 
 
-def _classify(rr_ms: np.ndarray, median_rr: float) -> np.ndarray:
+def classify_intervals(rr_ms: np.ndarray, median_rr: float) -> np.ndarray:
     """Jedes Intervall als "kurz"/"normal"/"lang" relativ zum Median."""
     out = np.full(len(rr_ms), "normal", dtype=object)
     out[rr_ms < SHORT * median_rr] = "kurz"
@@ -86,7 +86,7 @@ def cell_counts(rr_ms: np.ndarray) -> dict:
     """Besetzung des 3×3-Rasters. Rückgabe: {(x_klasse, y_klasse): anzahl} plus "median_rr"."""
     rr_ms = np.asarray(rr_ms, dtype=float)
     median_rr = float(np.median(rr_ms))
-    cls = _classify(rr_ms, median_rr)
+    cls = classify_intervals(rr_ms, median_rr)
     counts: dict = {}
     for a, b in zip(cls[:-1], cls[1:]):
         counts[(a, b)] = counts.get((a, b), 0) + 1

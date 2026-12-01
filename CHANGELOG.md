@@ -5,6 +5,38 @@ Format angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.0.0/).
 
 ## [Unreleased]
 
+### Behoben — eine verrauschte Spur verstärkte den Vorhofflimmern-Verdacht (01.12.2026)
+
+Eine niedrige P-Wellen-Kohärenz hatte zwei nicht unterscheidbare Ursachen: fehlende, an das QRS
+gekoppelte Vorhofaktivität — der gesuchte Befund — oder eine Spur, die in ihren
+niederamplitudigen Anteilen überhaupt nichts Reproduzierbares zeigt. Im zweiten Fall hob
+`combine_with_pwave()` die Sicherheitsstufe an, obwohl die Messung nichts über den Vorhof sagt.
+
+Stufe②b messt jetzt zusätzlich ein **ST-Kontrollfenster** (70 bis 190 ms nach R). Das
+ST-Segment gehört zur Kammererregung und ist bei jedem Rhythmus fest an das QRS gekoppelt:
+bricht es mit ein, liegt es an der Spur. Dann bleibt die Sicherheitsstufe unverändert, und die
+Oberfläche sagt „nicht beurteilbar (rauschbegrenzt)" statt „P-Welle nicht abgrenzbar".
+
+An 16 realen POL-X1-Aufnahmen gemessen (nur NN-Schläge): Vergleichsgruppe (n=15) P-Fenster
+Median 0,97 bei Kontrollfenster 0,96. `CA1772WV breach.edf` mit P 0,24 bei Kontrolle 0,97 ist
+ein echter, P-spezifischer Befund und wird weiterhin als solcher gewertet. Der Anlassfall mit
+P 0,37 bei Kontrolle 0,49 ist rauschbegrenzt — dort war die Anhebung falsch.
+
+Dazu zwei neue Diagramme und `docs/RHYTHMUS_UND_PWELLE.md`, das die ganze Kette dokumentiert:
+den Poincaré-Plot mit markierten Armen ①②③ und den Ensemble-Schlag mit Streuband über die
+Einzelschläge sowie eingezeichnetem P- und Kontrollfenster. Das Streuband ist der Kern:
+verschwindet die Auslenkung darin, ist eine P-Welle in dieser Spur grundsätzlich nicht
+sicherbar — für den Algorithmus wie für das Auge. Eine nicht nachweisbare P-Welle ist kein
+Nachweis einer fehlenden P-Welle.
+
+Im Anlassfall wurden vier Alternativerklärungen geprüft und verworfen: Einstreuung der T-Welle
+des Vorschlags (trifft bei 81 % der Extrasystolen zu, erklärt aber nichts — auf 362 reinen
+NN-Schlägen bleibt die Kohärenz bei 0,37 statt 0,35), Unvermögen des Kanals (POL X1 liefert in
+der Vergleichsgruppe 0,97), retrograde P-Welle hinter dem QRS (Kontrollfenster ebenso
+inkohärent) und ein ebenfalls unregelmäßiger Grundrhythmus (RMSSD nur über benachbarte
+Zentralband-Intervalle 45,6 ms bei CV 4,0 %, Vergleichsgruppe Median 41,6 ms — der
+Grundrhythmus ist glatt). 15 neue Tests.
+
 ### Neu — Form der Punktwolke als eigene Stufe, und ein harter HRV-Vorbehalt (01.12.2026)
 
 Anlass war eine Aufnahme, bei der die Seite „Vorhofflimmern · Grenzbereich" anzeigte und ein

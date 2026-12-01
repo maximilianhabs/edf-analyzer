@@ -52,6 +52,31 @@ P_WIN = (-250.0, -60.0)  # P-Wellen-Suchfenster rel. zu R (PR 120-200ms + P-Daue
 COH_VISIBLE = 0.6     # >= : "sichtbar"
 COH_UNCERTAIN = 0.35  # >= : "eingeschränkt beurteilbar", darunter "nicht abgrenzbar"
 
+# ── Kontrollfenster gegen Rauschen (01.12.2026) ────────────────────────────────────────────
+# Eine niedrige P-Kohärenz hat zwei völlig verschiedene Ursachen, die diese Stufe bis hierher
+# nicht unterscheiden konnte:
+#   (a) Es gibt keine zeitlich an das QRS gekoppelte Vorhofaktivität — der eigentliche Befund,
+#       den diese Stufe sucht (Vorhofflimmern).
+#   (b) Die Spur ist in ihren niederamplitudigen Anteilen zu verrauscht, um IRGENDETWAS
+#       Reproduzierbares zu zeigen. Dann sagt die Zahl nichts über den Vorhof.
+# Beides sah im Ergebnis gleich aus, und `combine_with_pwave()` hätte in Fall (b) den
+# Vorhofflimmern-Verdacht fälschlich verstärkt.
+#
+# Die Unterscheidung ist einfach: das ST-Segment direkt nach dem QRS ist bei Sinusrhythmus wie
+# bei Vorhofflimmern gleichermaßen fest an das QRS gekoppelt — es gehört zur Kammererregung.
+# Ist dieses Kontrollfenster ebenso inkohärent wie das P-Fenster, liegt es an der Spur.
+# Zeigt es dagegen saubere Kohärenz, während das P-Fenster einbricht, ist der Befund echt und
+# P-spezifisch.
+#
+# An 16 realen POL-X1-Aufnahmen gemessen (jeweils nur NN-Schläge, siehe
+# [[project_edf_nebenbefunde]]):
+#   Vergleichsgruppe (n=15): P-Fenster Median 0,97 | Kontrollfenster Median 0,96
+#   CA1772WV breach.edf:     P-Fenster 0,12       | Kontrollfenster 0,97  → echter Befund
+#   CA1773EA arr.edf:        P-Fenster 0,37       | Kontrollfenster 0,44  → Spur zu verrauscht
+CONTROL_WIN = (70.0, 190.0)   # ST-Segment nach dem QRS, vor dem Aufstieg der T-Welle
+# Unterhalb dieser Kontroll-Kohärenz gilt die Aussage über die P-Welle als rauschbegrenzt.
+CONTROL_COH_MIN = 0.6
+
 MIN_BEATS = 5  # zu wenige Schläge -> Ensemble statistisch nicht belastbar
 
 
@@ -151,12 +176,35 @@ def classify_p_wave(coherence: float) -> str:
     return "nicht_abgrenzbar"
 
 
+def noise_limited(coherence: float, control_coherence: float) -> bool:
+    """Ist die Aussage über die P-Welle rauschbegrenzt statt ein echter Befund?
+
+    True, wenn das P-Fenster auffällig ist, das Kontrollfenster im ST-Segment aber ebenso —
+    dann ist die Spur in ihren niederamplitudigen Anteilen generell nicht reproduzierbar und
+    die P-Kohärenz sagt nichts über den Vorhof. Siehe Herleitung bei `CONTROL_WIN`.
+    """
+    if coherence != coherence or control_coherence != control_coherence:
+        return False
+    return coherence < COH_VISIBLE and control_coherence < CONTROL_COH_MIN
+
+
 def analyze_window(sig_filt: np.ndarray, peaks: np.ndarray, fs: float,
                     t0_s: float, t1_s: float) -> dict | None:
-    """Komplettanalyse für ein Fenster: Ensemble + Kohärenz + Verdikt. `sig_filt` MUSS bereits
-    bandpassgefiltert sein (einmal über die ganze Aufnahme via `bandpass_ecg`)."""
+    """Komplettanalyse für ein Fenster: Ensemble + Kohärenz + Kontrollfenster + Verdikt.
+    `sig_filt` MUSS bereits bandpassgefiltert sein (einmal über die ganze Aufnahme via
+    `bandpass_ecg`).
+
+    Zusätzlich zur P-Kohärenz wird die Kohärenz im ST-Kontrollfenster bestimmt. `verdict`
+    bleibt unverändert die reine P-Fenster-Einordnung (damit sich an bestehenden Auswertungen
+    nichts verschiebt); neu sind `control_coherence` und `noise_limited`, die sagen, ob man
+    diesem Verdikt überhaupt etwas über den Vorhof entnehmen darf.
+    """
     eb = ensemble_beat(sig_filt, peaks, fs, t0_s, t1_s)
     if eb is None:
         return None
     coh, amp = p_wave_coherence(eb["t_ms"], eb["ensemble"], eb["beats"])
-    return {**eb, "coherence": coh, "amplitude_uv": amp, "verdict": classify_p_wave(coh)}
+    ctrl, ctrl_amp = p_wave_coherence(eb["t_ms"], eb["ensemble"], eb["beats"],
+                                      p_win=CONTROL_WIN)
+    return {**eb, "coherence": coh, "amplitude_uv": amp, "verdict": classify_p_wave(coh),
+            "control_coherence": ctrl, "control_amplitude_uv": ctrl_amp,
+            "noise_limited": noise_limited(coh, ctrl)}
