@@ -204,6 +204,35 @@ deshalb im Code ausdrücklich als eigene Setzung benannt und wird nicht als Zita
 **Ausgeschlossene Extrasystolen sind keine Artefakte, sondern echte Schläge.** Die Wortwahl
 „verworfen" legt sonst nahe, es handle sich um Messfehler. Die Oberfläche sagt das ausdrücklich.
 
+### Wo diese Prüfung greift — und wo sie es bis 29.12.2026 nicht tat
+
+Die beiden unteren Zeilen der Tabelle standen bis zum 29.12.2026 **nur auf dem Papier**. Der
+Aufruf lautete an der einzigen Stelle, die ihn überhaupt machte, `hrv_validity(_excl_pct)`:
+`rhythm_verdict` und `ectopy_pct` waren implementiert und getestet, wurden aber nie übergeben.
+Die Vorhofflimmer- und die Ektopie-Überstimmung waren damit wirkungslos. An der AFib-Fixture
+griff die Sperre nur zufällig, über den Ausschlussanteil von 25,3 %. Hätte dort ein sauberes
+Signal mit wenig verworfenen Intervallen vorgelegen, wäre „SDNN normal" stehen geblieben.
+
+Zweitens prüften **PDF, Excel und der visuelle Report überhaupt nicht**. Sie benoteten
+SDNN und RMSSD über `grade_hrv()` und färbten sie grün als „normal" — auch bei
+Vorhofflimmern, in genau den Dokumenten, die Internisten vorgelegt werden.
+
+Beides ist behoben. `hrv_validity_fuer_aufnahme()` in `analysis/poincare_morphology.py`
+beschafft Rhythmusverdikt und Ektopieanteil selbst, damit keine Aufrufstelle sie vergessen
+kann; `views/report.py::_compute_hrv()` beurteilt die Aufnahme **einmal** und liefert das
+Ergebnis an Oberfläche, PDF und Export. In `pdf_report.py`, `report_export.py` und
+`glory_report.py` hängt die Benotung an je einem Haken um `grade_hrv()` statt an 6 bis 11
+Einzelstellen — eine vergessene Einzelstelle fällt sonst niemandem auf.
+
+Ist eine Aufnahme nicht verwertbar, **bleiben die Zahlen stehen und die Benotung fällt weg**:
+keine Zonenfarbe, Bewertung „nicht verwertbar", Referenztext „kein Normwertvergleich", dazu
+die Begründung im Klartext. Die Zahl zu verschweigen wäre falsch — sie ist gerechnet und
+jemand wird danach fragen. Sie als Messwert wie jeden anderen zu benoten, ist es auch.
+
+Festgenagelt in `tests/test_kennwert_integritaet.py`: jedes Modul, das `grade_hrv()` aufruft,
+muss die Verwertbarkeit prüfen, und kein Aufruf von `hrv_validity()` darf ohne
+`rhythm_verdict`/`ectopy_pct` auskommen.
+
 ---
 
 ## 6. Befund des Anlassfalls

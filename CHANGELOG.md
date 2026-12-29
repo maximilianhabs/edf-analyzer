@@ -5,6 +5,61 @@ Format angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.0.0/).
 
 ## [Unreleased]
 
+### Behoben — HRV wurde benotet, ohne zu prüfen, ob sie überhaupt definiert ist (29.12.2026)
+
+HRV-Zeit- und Frequenzmaße sind über NN-Intervalle definiert. Bei Vorhofflimmern gibt es keine,
+bei gehäuften Extrasystolen zu wenige. `hrv_validity()` kennt diese drei Gründe seit dem
+01.12.2026 — der Ausschlussanteil, das Rhythmusverdikt und der Ektopieanteil. Nur wurde die
+Funktion an der einzigen Stelle, die sie aufrief, mit **einem** davon aufgerufen:
+`hrv_validity(_excl_pct)`. `rhythm_verdict` und `ectopy_pct` waren implementiert und in
+`tests/test_poincare_morphologie.py` getestet, kamen in der Produktion aber nie an. Beide
+Überstimmungen waren toter Code mit grünen Tests. An der AFib-Fixture griff die Sperre nur
+zufällig, über 25,3 % ausgeschlossene Intervalle; bei sauberem Signal wäre sie stumm geblieben.
+
+Schwerer wog der zweite Teil: **PDF, Excel und der visuelle Report prüften überhaupt nicht.**
+Sie benoteten SDNN und RMSSD über `grade_hrv()` und färbten sie grün als „normal" — auch bei
+Vorhofflimmern, also in genau den Dokumenten, die kardiologisch-internistischen Kollegen
+vorgelegt werden. An einer realen Aufnahme mit Vorhofflimmern (18 von 19 Fenstern im
+AFib-Bereich, CosEn −0,44) standen dort SDNN 87 ms und RMSSD 99 ms als unauffällige Messwerte.
+
+Neu ist `hrv_validity_fuer_aufnahme()` in `analysis/poincare_morphology.py`: es beschafft
+Rhythmusverdikt und Ektopieanteil selbst, damit keine Aufrufstelle sie vergessen kann.
+`views/report.py::_compute_hrv()` beurteilt jede Aufnahme einmal und liefert das Ergebnis an
+Oberfläche, PDF und Export — eine Quelle statt vier. In `pdf_report.py`, `report_export.py` und
+`glory_report.py` hängt die Benotung jeweils an einem Haken um `grade_hrv()` statt an 6 bis 11
+Einzelstellen; eine vergessene Einzelstelle fällt sonst niemandem auf.
+
+Ist eine Aufnahme nicht verwertbar, bleiben die Zahlen stehen und die **Benotung** fällt weg:
+keine Zonenfarbe, Bewertung „nicht verwertbar", Referenztext „kein Normwertvergleich", dazu die
+Begründung im Klartext — im PDF als Hinweisabsatz, im Export als eigene Sektion
+„HRV — Verwertbarkeit". Die Zahl zu verschweigen wäre falsch, sie ist gerechnet und jemand
+fragt danach. Sie als Messwert wie jeden anderen zu benoten, ist es auch.
+
+An echten Aufnahmen belegt: Vorhofflimmern → „nicht verwertbar", und die Begründung nennt jetzt
+**zuerst** den Rhythmus statt nur den Ausschlussanteil.
+
+### Hinzugefügt — Regressionstests gegen Kennwerte ohne geprüfte Vorbedingung (29.12.2026)
+
+`tests/test_kennwert_integritaet.py`. Anlass ist ein externes Review (R8, siehe
+`docs/REVIEW_TRACKER.md`), dessen fünf Befunde alle nachgemessen wurden und alle zutreffen.
+Gemeinsamer Nenner ist kein Rechenfehler, sondern eine Zahl, die ausgegeben und benotet wird,
+ohne dass die Vorbedingung geprüft ist: ein Alpha-Peak ohne Alpha, eine Leistung aus
+gegenphasig ausgelöschten Kanälen, eine HRV aus einer Aufnahme, in der sie nicht definiert ist.
+
+Die vier noch offenen Befunde (Tracker 1.9, 1.10, 1.12, 1.13) stehen dort als
+`xfail(strict=True)` mit Messwert und Begründung. Wird einer behoben, schlägt der Test als
+XPASS fehl — das ist der Hinweis, die Markierung zu entfernen, kein Fehlalarm. Dazu kommen
+Tests, die den jeweiligen Mechanismus eingrenzen: dass die Gesamtleistung über alle Bins
+stimmt und erst das Aufteilen verliert, dass gleichphasige Kanäle in beiden Rechenwegen
+übereinstimmen und erst die Phase sie trennt, und dass die Alpha-Bandleistung die Fehlfälle
+bereits sauber trennt.
+
+Zwei Dinge dabei gelernt, die für künftige Testsignale gelten: Befund 1.10 divergiert bei 0°
+Phasenversatz **nicht**, und Befund 1.12 zeigt sich an einem glatten synthetischen Sinus
+überhaupt nicht — das 20-%-Kriterium wird dort nie gereizt. Erst mit 5 % Extrasystolen
+divergieren die beiden Bereinigungen, also genau am klinisch relevanten Fall. Ein synthetisches
+Testsignal muss den Fehlerfall wirklich treffen, sonst bestätigt der Test nur sich selbst.
+
 ### Behoben — eine verrauschte Spur verstärkte den Vorhofflimmern-Verdacht (01.12.2026)
 
 Eine niedrige P-Wellen-Kohärenz hatte zwei nicht unterscheidbare Ursachen: fehlende, an das QRS

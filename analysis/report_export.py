@@ -309,7 +309,26 @@ def collect_sections(edf: dict, edf_path: str, corr_segments=None,
             hf = None
         hc = _compute_hrv_corrected(edf_path, edf, corr_segments) if (hf and corr_segments) else None
         if hf:
-            from analysis.report_metadata import grade_hrv, HRV_PARAM_DEFS
+            from analysis.report_metadata import grade_hrv as _grade_hrv_roh
+            from analysis.report_metadata import HRV_PARAM_DEFS
+
+            # Ist die HRV dieser Aufnahme interpretierbar? `_compute_hrv()` beurteilt das
+            # bereits (eine Quelle fuer Oberflaeche, PDF und diesen Export). Vorher wurde
+            # hier ungeprueft benotet: bei Vorhofflimmern stand "SDNN normal" gruen in
+            # Excel und Standard-Report (Befund 29.12.2026, [[project_edf_nebenbefunde]]).
+            _hrv_val = hf.get("hrv_validity") or {}
+            _nicht_verwertbar = _hrv_val.get("level", "ok") != "ok"
+
+            def grade_hrv(*args, **kwargs):
+                g = dict(_grade_hrv_roh(*args, **kwargs))
+                if _nicht_verwertbar:
+                    # Zahl bleibt, Benotung faellt weg. zone=None heisst: keine Farbe
+                    # (build_pdf/build_excel pruefen `if z in _zone_bg`).
+                    g["zone"] = None
+                    g["label"] = "nicht verwertbar"
+                    g["ref_text"] = "kein Normwertvergleich"
+                return g
+
             hr_val = hf.get("mean_hr", 70.0) or 70.0
             rmssd_val = hf.get("rmssd")
             _used_params = []
@@ -338,6 +357,20 @@ def collect_sections(edf: dict, edf_path: str, corr_segments=None,
             rows, zones = [], []
             for p, fmt in [("heart_rate", ".1f"), ("mean_rr", ".0f"), ("sdnn", ".1f"), ("cv", ".1f")]:
                 r, z = _row(p, fmt); rows.append(r); zones.append(z)
+            if _nicht_verwertbar:
+                sections.append({
+                    "name": "HRV — Verwertbarkeit",
+                    "columns": ["Beurteilung", "Begründung"],
+                    "rows": [[
+                        ("nicht verwertbar" if _hrv_val.get("level") == "nicht_verwertbar"
+                         else "eingeschränkt verwertbar"),
+                        " ".join(_hrv_val.get("reasons") or [])
+                        + " Die Kennwerte stehen weiterhin im Report, werden aber bewusst "
+                          "nicht gegen Normwerte benotet: ein Normwertvergleich setzt einen "
+                          "stabilen Sinusrhythmus voraus.",
+                    ]],
+                    "zones": [None],
+                })
             sections.append({"name": "HRV — Zeitbereich", "columns": gc, "rows": rows, "zones": zones})
 
             rows, zones = [], []

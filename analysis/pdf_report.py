@@ -126,6 +126,7 @@ def build_hrv_pdf(
     fd_burg: Optional[dict] = None,
     is_pediatric: bool = False,
     edf_path: Optional[str] = None,
+    hrv_validity: Optional[dict] = None,
 ) -> bytes:
     """Baut den klinischen Tabellen-Report (kein Grafik-Export, nur Werte).
 
@@ -137,7 +138,24 @@ def build_hrv_pdf(
     Report vorher — jetzt behoben: Sektion 1+2 nutzen jetzt `analysis.report_metadata.
     grade_hrv()` (identische Quelle wie Standard-PDF/Excel/Visual-Report) für Referenztext
     UND Zonenfarbe des Werts, statt fest im Text stehender Erwachsenen-Zahlen."""
-    from analysis.report_metadata import grade_hrv
+    from analysis.report_metadata import grade_hrv as _grade_hrv_roh
+
+    # Ist die HRV dieser Aufnahme ueberhaupt interpretierbar? Vorher wurde hier ungeprueft
+    # benotet — bei Vorhofflimmern stand "SDNN normal" gruen im PDF, das Internisten
+    # vorgelegt wird. Der Haken greift fuer ALLE grade_hrv-Aufrufe dieser Funktion, damit
+    # keine einzelne Stelle vergessen werden kann (Befund 29.12.2026,
+    # siehe [[project_edf_nebenbefunde]]).
+    _nicht_verwertbar = bool(hrv_validity and hrv_validity.get("level") != "ok")
+
+    def grade_hrv(*args, **kwargs):
+        g = dict(_grade_hrv_roh(*args, **kwargs))
+        if _nicht_verwertbar:
+            # Die Zahl bleibt stehen, die BENOTUNG faellt weg: "info" ist die neutrale Zone,
+            # sie faerbt nicht gruen (siehe _val_cell/_ZONE_COLOR).
+            g["zone"] = "info"
+            g["label"] = "nicht verwertbar"
+            g["ref_text"] = "kein Normwertvergleich — " + str(g.get("ref_text", ""))
+        return g
     ss = _styles()
     buf = io.BytesIO()
     doc = SimpleDocTemplate(
@@ -202,6 +220,22 @@ def build_hrv_pdf(
     ]))
     el.append(qline)
     el.append(Spacer(1, 8))
+
+    # Der Hinweis muss SICHTBAR im Report stehen, nicht nur als fehlende Gruenfaerbung —
+    # sonst liest jemand die Zahlen als Messwerte wie jeden anderen.
+    if _nicht_verwertbar:
+        _warn = ParagraphStyle("HRVWarn", parent=ss["Cell9"], textColor=colors.HexColor("#b3261e"),
+                               fontName=_fonts()[1], leading=11)
+        _gruende = " ".join(hrv_validity.get("reasons") or [])
+        el.append(Paragraph(
+            ("HRV-Masse dieser Aufnahme sind nicht verwertbar. " if
+             hrv_validity.get("level") == "nicht_verwertbar" else
+             "HRV-Masse dieser Aufnahme nur eingeschraenkt verwertbar. ")
+            + _gruende
+            + " Die Zahlen stehen weiterhin im Report, werden aber bewusst NICHT gegen "
+              "Normwerte benotet: ein Normwertvergleich setzt einen stabilen Sinusrhythmus "
+              "voraus.", _warn))
+        el.append(Spacer(1, 8))
 
     # ── Zeitbereich ───────────────────────────────────────────────────────────
     def _val_cell(value, fmt, zone):

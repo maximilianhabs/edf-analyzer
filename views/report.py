@@ -76,6 +76,7 @@ def _compute_hrv(edf_path, edf):
     from analysis.hrv_freq import compute_frequency_domain
     from analysis.ecg import compute_hrv_time_domain, dfa_alpha1, edr_from_ecg
     from analysis.complexity import sample_entropy
+    from analysis.poincare_morphology import hrv_validity_fuer_aufnahme
     ecg_channels = edf.get("ecg_channels", [])
     if not ecg_channels:
         return None
@@ -125,6 +126,11 @@ def _compute_hrv(edf_path, edf):
         "sd1": td["sd1_ms"], "sd2": td["sd2_ms"], "sd2_sd1": td["sd2_sd1_ratio"],
         "dfa_a1": dfa_a1, "samp_en": samp_en, "edr_rate": edr_rate,
         "pct_removed": pct_removed, "fd_welch": fd_welch, "fd_burg": fd_burg,
+        # Verwertbarkeit EINMAL hier, damit PDF und Excel-Export dieselbe Beurteilung
+        # benutzen wie die Oberflaeche. Vorher prueften beide gar nicht und benoteten
+        # SDNN/RMSSD bei Vorhofflimmern gruen als "normal" (Befund 29.12.2026).
+        "hrv_validity": hrv_validity_fuer_aufnahme(
+            n_total, len(rr_ms), edf_path=edf_path, channel=ecg_ch),
     }
 
 

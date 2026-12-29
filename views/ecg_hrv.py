@@ -1189,10 +1189,14 @@ def render():
     # Anstoß des Nutzers 01.12.2026 an einer Aufnahme mit 148 Extrasystolen: dort wurden
     # 35,8 % der Intervalle entfernt, und die Seite zeigte danach SDNN 53,5 ms, als wäre das
     # ein Messwert wie jeder andere (roh: 243,9 ms — die Differenz ist allein die Bereinigung).
-    from analysis.poincare_morphology import hrv_validity
+    # Vollständig aufrufen: der Ausschlussanteil allein übersieht genau die Aufnahmen, in
+    # denen die HRV gar nicht definiert ist, der Detektor aber wenig verworfen hat
+    # (Vorhofflimmern mit sauberem Signal). Gemessen 29.12.2026: an der AFib-Fixture griff
+    # die Sperre nur zufällig, über 25,3 % Ausschluss.
+    from analysis.poincare_morphology import hrv_validity_fuer_aufnahme
     _n_raw = len(rr_data["rr_ms_raw"])
     _excl_pct = (100.0 * (1.0 - len(rr_ms) / _n_raw)) if _n_raw else float("nan")
-    _val = hrv_validity(_excl_pct)
+    _val = hrv_validity_fuer_aufnahme(_n_raw, len(rr_ms), edf_path=edf_path, channel=ecg_ch)
     if _val["level"] != "ok":
         render_banner(
             "danger" if _val["level"] == "nicht_verwertbar" else "warning",
@@ -2447,6 +2451,9 @@ erfüllen diese Bedingungen nicht — alle Werte sind **Orientierung**, keine Di
                         lab_rows=pdf_lab_rows, method_used=freq_method,
                         fd_welch=fd_welch, fd_burg=fd_burg, is_pediatric=is_pediatric,
                         edf_path=edf_path,
+                        # Dieselbe Beurteilung wie der Banner oben auf der Seite — sonst
+                        # widerspricht das PDF der Oberflaeche, aus der es exportiert wird.
+                        hrv_validity=_val,
                     ),
                     "xlsx": _xlsx.getvalue(),
                 }

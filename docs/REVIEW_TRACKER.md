@@ -18,6 +18,7 @@ Status: ✅ erledigt · 🔧 in Arbeit · ⬜ offen · ⏸ bewusst zurückgestel
 | R6 | 01.10.2026 | extern | Drittes Review: veraltete Exporte, Fehler als „100 % sauber" |
 | R7 | 02.10.2026 | extern | EEG-Spektralanalyse: Multitaper, Artefakt-Fallback, Fensterwahl |
 | P1 | 02.10.2026 | Literatur | Helfrich et al., PNAS 2026, „Spectral mapping…": Übertragbarkeit |
+| R8 | 29.12.2026 | extern | Vorbereitung DGKN 2027. Alle fünf Befunde eigenständig nachgemessen, vier davon präzisiert |
 | U | laufend | Nutzer | Funde beim Testen |
 
 ## 2. Offen — nach Priorität
@@ -34,6 +35,11 @@ Status: ✅ erledigt · 🔧 in Arbeit · ⬜ offen · ⏸ bewusst zurückgestel
 | 1.5 | Die Zeitstreuung der R-Zacken-Detektion wird nicht ausgewiesen. MIT-BIH 121: Se 99,9 %, aber RMSSD 20 → 93 ms. | Benchmark HRV | ⬜ |
 | 1.6 | Unterscheidbare Ergebniszustände (erfolgreich / zu wenig Daten / nicht verfügbar / fehlgeschlagen) fehlen allgemein. Die Werte werden protokolliert, die Oberfläche zeigt aber keinen Grund. | R4, R6 | ⬜ |
 | 1.8 | Visueller Report: Findet sich kein 60-s-Alpha-Fenster, rechnet der A/P-Gradient über die ganze Aufnahme ohne Artefaktmaske, das Spektrum dagegen nur auf den sauberen Abschnitten. | eigener Fund 02.10. | ⬜ |
+| 1.9 | Alpha-Peak bestätigt seine eigene Vorauswahl: `_peak_freq` nimmt `argmax` innerhalb der 8–13-Hz-Maske und kann nie etwas außerhalb liefern, der Guard prüft nur auf NaN. Gemessen: Theta → „8 Hz normal", Nulllinie → „8 Hz normal", **weißes Rauschen → „12 Hz normal"**. Die Alpha-Bandleistung ist in allen Fehlfällen 0,0 %, wird aber nicht als Gate benutzt. | R8, Rauschfall eigener Zusatzfund | ⬜ |
+| 1.10 | Oberfläche und Report melden verschiedene EEG-Leistungen. `views/eeg_spectrum.py:360` mittelt PSDs und begründet das ausdrücklich mit Phasenauslöschung; `analysis/glory_report.py:197` mittelt trotzdem Spannungen. Gemessen bei 10 Hz je 20 µV: 0° → 200/200 µV², 90° → 200/100, 180° → **200/0**. Falsch ist nur der Report, nicht beide. | R8 | ⬜ |
+| 1.11 | HRV wurde ungeprüft benotet. Die Verwertbarkeitssperre wurde nur an einer Stelle und nur mit dem Ausschlussanteil aufgerufen — Vorhofflimmer- und Ektopie-Überstimmung waren toter Code mit grünen Tests. PDF, Excel und visueller Report prüften gar nicht und färbten „SDNN normal" grün. | R8, Aufrufstelle eigener Zusatzfund | ✅ |
+| 1.12 | Der veröffentlichte HRV-Benchmark prüft eine Kette, die das Produkt nicht benutzt: `build_rr_series` (3-stufig) gegen `compute_rr` (4-stufig, Hampel). Ursache ist eine Abhängigkeit falsch herum — `analysis/` importiert `compute_rr` aus `views/`. Gemessen bis ΔRMSSD 16,9 ms. | R8 | ⬜ |
+| 1.13 | Bandleistungen verlieren an den Bandgrenzen Leistung: `np.trapezoid` über eine maskierte Teilmenge halbiert die Randbins. Über alle Bins stimmt die Gesamtleistung — der Fehler entsteht erst beim Aufteilen. Die im Review genannten 41,7 % gelten nur für einen reinen Sinus exakt auf der Grenze; an echtem EEG sind es rund 2 Prozentpunkte in den relativen Bandanteilen, Delta am stärksten (−14,5 % relativ). Fix: `np.sum(psd[mask]) * df`. | R8, Größenordnung eigene Nachmessung | ⬜ |
 
 ### Priorität 2: Methodische Aussagekraft
 

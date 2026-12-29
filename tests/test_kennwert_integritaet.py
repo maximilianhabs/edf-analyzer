@@ -1,0 +1,269 @@
+"""Nagelt fest, dass ein ausgegebener Kennwert auch wirklich gemessen ist.
+
+Anlass: externes Review 29.12.2026, alle Befunde nachgemessen (siehe
+[[project_edf_nebenbefunde]]). Gemeinsamer Nenner aller fünf Befunde ist nicht ein
+Rechenfehler, sondern eine Zahl, die ausgegeben und benotet wird, ohne dass die Vorbedingung
+geprüft ist: ein Alpha-Peak ohne Alpha, eine Leistung aus gegenphasig ausgelöschten Kanälen,
+eine HRV aus einer Aufnahme, in der sie nicht definiert ist.
+
+Mehrere Tests sind bewusst `xfail(strict=True)`: der Befund ist bestätigt, aber noch nicht
+behoben. Wird er behoben, schlägt der Test als XPASS fehl — das ist der Hinweis, die
+Markierung zu entfernen, nicht ein Fehlalarm.
+
+Alle Signale sind synthetisch mit festem Seed (keine Patientendaten).
+"""
+import ast
+import os
+import sys
+import warnings
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+warnings.filterwarnings("ignore")
+
+from analysis.spectral import _band_power, _compute_psd, _peak_freq  # noqa: E402
+
+ROOT = os.path.join(os.path.dirname(__file__), "..")
+FS, DAUER, AMPL = 256.0, 60.0, 20.0
+T = np.arange(int(FS * DAUER)) / FS
+
+
+def _psd(sig):
+    return _compute_psd(sig, FS, amp_thresh_uv=9999.0)
+
+
+# ── Befund A: Alpha-Peak bestätigt seine eigene Vorauswahl ───────────────────────────────
+# `_peak_freq` nimmt argmax INNERHALB der 8–13-Hz-Maske und kann daher nie etwas außerhalb
+# liefern. Ohne Alpha im Signal ist das Ergebnis trotzdem eine plausibel aussehende Zahl.
+
+@pytest.mark.parametrize("name,sig", [
+    ("Theta 6 Hz, kein Alpha", AMPL * np.sin(2 * np.pi * 6 * T)),
+    ("Delta 3 Hz (Enzephalopathie)", AMPL * np.sin(2 * np.pi * 3 * T)),
+    ("Nulllinie", np.zeros_like(T)),
+    ("weisses Rauschen", np.random.default_rng(7).normal(0, AMPL, T.size)),
+])
+def test_alpha_peak_liegt_immer_im_band_auch_ohne_alpha(name, sig):
+    """Dokumentiert den Mechanismus: das Ergebnis liegt IMMER in 8–13 Hz."""
+    f, p = _psd(sig)
+    peak = _peak_freq(f, p, 8, 13)
+    assert 8.0 <= peak <= 13.0, f"{name}: {peak}"
+
+
+@pytest.mark.parametrize("name,sig", [
+    ("Theta 6 Hz, kein Alpha", AMPL * np.sin(2 * np.pi * 6 * T)),
+    ("Delta 3 Hz (Enzephalopathie)", AMPL * np.sin(2 * np.pi * 3 * T)),
+    ("Nulllinie", np.zeros_like(T)),
+    ("weisses Rauschen", np.random.default_rng(7).normal(0, AMPL, T.size)),
+])
+@pytest.mark.xfail(strict=True, reason=(
+    "Befund A, bestätigt 29.12.2026, noch nicht behoben: ohne Alpha im Signal muss der "
+    "Alpha-Peak unterdrückt werden (NaN), statt eine Zahl aus dem Bandrand zu melden. "
+    "Die nötige Information liegt bereits vor — die Alpha-Bandleistung ist in allen diesen "
+    "Fällen 0,0 % (siehe den Test darunter), wird aber nicht als Gate benutzt."))
+def test_alpha_peak_wird_ohne_alpha_unterdrueckt(name, sig):
+    f, p = _psd(sig)
+    assert np.isnan(_peak_freq(f, p, 8, 13)), name
+
+
+@pytest.mark.parametrize("name,sig,hat_alpha", [
+    ("echtes Alpha 10 Hz", AMPL * np.sin(2 * np.pi * 10 * T), True),
+    ("Theta 6 Hz", AMPL * np.sin(2 * np.pi * 6 * T), False),
+    ("Delta 3 Hz", AMPL * np.sin(2 * np.pi * 3 * T), False),
+    ("Nulllinie", np.zeros_like(T), False),
+])
+def test_alpha_bandleistung_trennt_die_faelle_bereits(name, sig, hat_alpha):
+    """Der billige Fix für Befund A ist vorhanden: die Bandleistung trennt sauber.
+
+    Weißes Rauschen fehlt hier bewusst — es hat echte Leistung im Alphaband (~16 %) und
+    braucht deshalb zusätzlich ein Prominenz-Kriterium, nicht nur eine Leistungsschwelle.
+    """
+    f, p = _psd(sig)
+    anteil = _band_power(f, p, 8, 13) / max(_band_power(f, p, 1, 45), 1e-12)
+    assert (anteil > 0.5) is hat_alpha, f"{name}: Anteil {anteil:.3f}"
+
+
+# ── Befund B: App mittelt Leistungsspektren, der Report mittelt Spannungen ───────────────
+
+def _leistung_app(o1, o2):
+    """views/eeg_spectrum.py:360 — PSDs mitteln (dort ausdrücklich so begründet)."""
+    return float(np.mean([_band_power(*_psd(s), 8, 13) for s in (o1, o2)]))
+
+
+def _leistung_report(o1, o2):
+    """analysis/glory_report.py:197 — d["post"] = (o1 + o2) / 2."""
+    return _band_power(*_psd((o1 + o2) / 2), 8, 13)
+
+
+@pytest.mark.parametrize("grad", [45, 90, 135, 180])
+@pytest.mark.xfail(strict=True, reason=(
+    "Befund B, bestätigt 29.12.2026, noch nicht behoben: gemessen 0° → 200/200 µV², "
+    "90° → 200/100, 180° → 200/0. Die App mittelt PSDs und kommentiert ausdrücklich, dass "
+    "das Phasenauslöschung verhindert; der Report mittelt trotzdem Spannungen und "
+    "widerspricht damit der Begründung des Projekts selbst."))
+def test_report_und_app_melden_dieselbe_alpha_leistung(grad):
+    o1 = AMPL * np.sin(2 * np.pi * 10 * T)
+    o2 = AMPL * np.sin(2 * np.pi * 10 * T + np.deg2rad(grad))
+    app, rep = _leistung_app(o1, o2), _leistung_report(o1, o2)
+    assert rep == pytest.approx(app, rel=0.02), f"{grad}°: App {app:.1f}, Report {rep:.1f}"
+
+
+def test_report_und_app_stimmen_bei_gleichphasigen_kanaelen_ueberein():
+    """Grenzt Befund B ein: ohne Phasenversatz ist beides gleich, der Fehler ist die Phase."""
+    o1 = AMPL * np.sin(2 * np.pi * 10 * T)
+    assert _leistung_report(o1, o1.copy()) == pytest.approx(_leistung_app(o1, o1.copy()), rel=0.02)
+
+
+def test_gegenphasige_kanaele_loeschen_sich_im_report_aus():
+    """Dokumentiert den Istzustand als Beleg, nicht als Soll."""
+    o1 = AMPL * np.sin(2 * np.pi * 10 * T)
+    assert _leistung_report(o1, -o1) < 1.0
+    assert _leistung_app(o1, -o1) > 100.0
+
+
+# ── Befund E: Bandgrenzen verlieren Leistung durch trapezoid auf Teilmengen ──────────────
+BAENDER = [("Delta", 1, 4), ("Theta", 4, 8), ("Alpha", 8, 13), ("Beta", 13, 30)]
+
+
+@pytest.mark.parametrize("hz", [3.0, 6.0, 10.0, 20.0])
+def test_bandsumme_stimmt_in_bandmitte(hz):
+    f, p = _psd(AMPL * np.sin(2 * np.pi * hz * T))
+    summe = sum(_band_power(f, p, lo, hi) for _, lo, hi in BAENDER)
+    assert summe == pytest.approx(AMPL ** 2 / 2, rel=0.02)
+
+
+@pytest.mark.parametrize("hz", [4.0, 8.0, 13.0])
+@pytest.mark.xfail(strict=True, reason=(
+    "Befund E, bestätigt 29.12.2026, noch nicht behoben: np.trapezoid über eine MASKIERTE "
+    "Teilmenge halbiert die Randbins, gemessen 116,7 statt 200 µV² (41,7 %). Über alle Bins "
+    "stimmt die Gesamtleistung, der Fehler entsteht erst beim Aufteilen. Fix: "
+    "np.sum(psd[mask]) * df statt np.trapezoid. An echtem EEG sind es ~2 Prozentpunkte in "
+    "den relativen Bandanteilen (Delta am stärksten, −14,5 % relativ) — systematisch, aber "
+    "kein Notfall."))
+def test_bandsumme_stimmt_auch_auf_der_bandgrenze(hz):
+    f, p = _psd(AMPL * np.sin(2 * np.pi * hz * T))
+    summe = sum(_band_power(f, p, lo, hi) for _, lo, hi in BAENDER)
+    assert summe == pytest.approx(AMPL ** 2 / 2, rel=0.02)
+
+
+def test_gesamtleistung_ueber_alle_bins_ist_korrekt():
+    """Grenzt die Ursache ein: nicht die PSD ist falsch, nur das Aufteilen."""
+    f, p = _psd(AMPL * np.sin(2 * np.pi * 8 * T))
+    assert float(np.sum(p) * (f[1] - f[0])) == pytest.approx(AMPL ** 2 / 2, rel=0.02)
+
+
+# ── Befund D: Benchmark und Anwendung bereinigen RR-Serien verschieden ───────────────────
+
+def _app_bereinigung(rr):
+    """views/ecg_hrv.py::compute_rr — Hampel (MAD, k=3) + 25 % lokal (Fenster 6)."""
+    keep = (rr > 300) & (rr < 2000)
+    for i in range(len(rr)):
+        w = rr[max(0, i - 5):i + 6]
+        med = np.median(w)
+        mad = 1.4826 * np.median(np.abs(w - med))
+        if mad > 0 and abs(rr[i] - med) > 3.0 * mad:
+            keep[i] = False
+    for i in range(len(rr)):
+        w = rr[max(0, i - 6):i + 7]
+        med = np.median(w)
+        if med > 0 and abs(rr[i] - med) / med > 0.25:
+            keep[i] = False
+    return keep
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    "Befund D, bestätigt 29.12.2026, noch nicht behoben: zwei verschiedene Bereinigungen. "
+    "benchmarks/run_hrv.py nutzt analysis/ecg.py::build_rr_series (3-stufig, 20 % vom "
+    "gleitenden Median); App, PDF und Export nutzen views/ecg_hrv.py::compute_rr (4-stufig, "
+    "Hampel + 25 % lokal). Der veröffentlichte Benchmark prüft damit eine Kette, die das "
+    "Produkt nicht benutzt. An sauberem synthetischem Sinus wirft die Benchmark-Kette ein "
+    "Vielfaches an Intervallen weg; an echten Aufnahmen gemessen bis ΔRMSSD 16,9 ms."))
+def test_benchmark_und_anwendung_bereinigen_gleich():
+    from analysis.ecg import build_rr_series
+    rng = np.random.default_rng(3)
+    # Sinus mit 5 % Extrasystolen (kurz + kompensatorische Pause) — echte Schläge, keine
+    # Artefakte. Ein glatter Sinus ohne Ektopie reizt das 20-%-Kriterium nie, dort stimmen
+    # beide Ketten überein; die Divergenz entsteht genau am klinisch relevanten Fall.
+    rr = 800 + rng.normal(0, 15, 400)
+    for i in range(20, 399, 40):
+        rr[i], rr[i + 1] = 500.0, 1100.0
+    peaks = np.concatenate([[0], np.cumsum(rr)]) * FS / 1000.0
+    serie = build_rr_series(peaks.astype(int), FS)
+    bench_raus = float(serie.artifact_mask.mean())
+    app_raus = float(1 - _app_bereinigung(np.asarray(serie.rr_ms, float)).mean())
+    assert bench_raus == pytest.approx(app_raus, abs=0.02), (
+        f"Benchmark verwirft {bench_raus:.1%}, App {app_raus:.1%}")
+
+
+# ── Befund C: die Verwertbarkeitssperre muss in JEDEM Ausgabeweg greifen ─────────────────
+# Das ist der einzige Befund mit unmittelbarer Behandlungskonsequenz: ein PDF, das bei
+# Vorhofflimmern "SDNN normal" grün färbt, wird Internisten vorgelegt.
+
+BENOTENDE_MODULE = [
+    "analysis/pdf_report.py",
+    "analysis/report_export.py",
+    "analysis/glory_report.py",
+    "views/ecg_hrv.py",
+]
+
+
+@pytest.mark.parametrize("modul", BENOTENDE_MODULE)
+def test_jeder_weg_der_hrv_benotet_prueft_auch_die_verwertbarkeit(modul):
+    """Wer `grade_hrv` aufruft, muss `hrv_validity` kennen — sonst benotet er ungeprüft."""
+    quelle = open(os.path.join(ROOT, modul), encoding="utf-8").read()
+    if "grade_hrv" not in quelle:
+        pytest.skip(f"{modul} benotet keine HRV")
+    assert "hrv_validity" in quelle, (
+        f"{modul} ruft grade_hrv auf, prüft aber nie die Verwertbarkeit — "
+        "SDNN/RMSSD werden bei Vorhofflimmern als 'normal' ausgegeben")
+
+
+def test_sperre_wird_nirgends_nur_mit_dem_ausschlussanteil_aufgerufen():
+    """`hrv_validity` nimmt rhythm_verdict und ectopy_pct — sie müssen auch ankommen.
+
+    Befund, den das externe Review nicht gefunden hat: der Aufruf lautete
+    `hrv_validity(_excl_pct)`. Beide Überstimmungen waren damit toter Code mit grünen Tests.
+    Seit dem Fix beschafft `hrv_validity_fuer_aufnahme()` sie zentral; dieser Test verbietet,
+    dass eine Aufrufstelle wieder daran vorbeigeht.
+    """
+    module = BENOTENDE_MODULE + ["analysis/poincare_morphology.py"]
+    duenn = []
+    for modul in module:
+        pfad = os.path.join(ROOT, modul)
+        baum = ast.parse(open(pfad, encoding="utf-8").read(), filename=pfad)
+        for knoten in ast.walk(baum):
+            if not (isinstance(knoten, ast.Call) and isinstance(knoten.func, ast.Name)
+                    and knoten.func.id == "hrv_validity"):
+                continue
+            namen = {kw.arg for kw in knoten.keywords}
+            if len(knoten.args) < 3 and not {"rhythm_verdict", "ectopy_pct"} <= namen:
+                duenn.append(f"{modul}:{knoten.lineno}")
+    assert not duenn, (
+        "hrv_validity ohne rhythm_verdict/ectopy_pct aufgerufen in " + ", ".join(duenn)
+        + " — die Vorhofflimmer- und Ektopie-Überstimmung sind damit wirkungslos. "
+        "Stattdessen hrv_validity_fuer_aufnahme() benutzen.")
+
+
+def test_gemeinsamer_helfer_beschafft_rhythmus_und_ektopie():
+    """Der zentrale Helfer muss beide Gründe wirklich holen, nicht nur durchreichen."""
+    from analysis import poincare_morphology as pm
+    quelle = open(os.path.join(ROOT, "analysis/poincare_morphology.py"), encoding="utf-8").read()
+    assert "classify_afib_risk" in quelle, "Rhythmusverdikt wird nicht beschafft"
+    assert "ectopy_summary" in quelle, "Ektopieanteil wird nicht beschafft"
+    # Ohne Signal und ohne Pfad bleibt nur der Ausschlussanteil — und das Ergebnis sagt es.
+    res = pm.hrv_validity_fuer_aufnahme(100, 95)
+    assert res["rhythm_verdict"] is None and res["ectopy_pct"] is None
+    assert res["excluded_pct"] == pytest.approx(5.0)
+
+
+@pytest.mark.parametrize("verdikt,ektopie,erwartet", [
+    ("afib_verdaechtig", 2.0, "nicht_verwertbar"),   # Rhythmus überstimmt sauberen Ausschluss
+    (None, 18.0, "nicht_verwertbar"),                # Ektopie überstimmt ihn ebenso
+    ("sinus", 1.0, "ok"),
+])
+def test_sperre_greift_auch_bei_niedrigem_ausschlussanteil(verdikt, ektopie, erwartet):
+    """Sonst rettet nur der Zufall: an der AFib-Fixture greift sie über 25,3 % Ausschluss."""
+    from analysis.poincare_morphology import hrv_validity
+    res = hrv_validity(1.0, rhythm_verdict=verdikt, ectopy_pct=ektopie)
+    assert res["level"] == erwartet, res

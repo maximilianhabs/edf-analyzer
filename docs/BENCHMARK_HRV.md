@@ -38,6 +38,28 @@ angewandt, die auch die Anwendung benutzt:
 
 Ein Benchmark, der die Rohreihe nähme, misst etwas, das niemand angezeigt bekommt.
 
+> **Einschränkung, gefunden am 29.12.2026.** Die Überschrift dieses Abschnitts stimmt so
+> nicht. `build_rr_series()` ist die Bereinigung der **Analyseschicht** (3-stufig: <300/>2000
+> ms, >20 % vom lokalen Median über Fenster 5, Dropout). Anwendung, PDF und Export rechnen
+> dagegen über `views/ecg_hrv.py::compute_rr()`, eine **4-stufige** Kette (physiologische
+> Grenzen, Hampel-Filter über MAD mit k=3 und Fenster 5, zusätzlich 25 % vom lokalen Median
+> über Fenster 6). Dieser Benchmark prüft damit eine Verarbeitung, die das Produkt an keiner
+> Stelle benutzt.
+>
+> Gemessen, identische R-Zacken auf beide Ketten gegeben: an einem glatten Sinus ohne
+> Extrasystolen stimmen beide überein — das 20-%-Kriterium wird dort nie gereizt. An einer
+> Reihe mit 5 % Extrasystolen verwirft diese Kette 10,0 % der Intervalle, die der Anwendung
+> 6,5 %. An echten Aufnahmen: Sinus 12,8 % gegen 1,2 % Ausschluss bei ΔRMSSD 0,4 ms,
+> Vorhofflimmern ΔRMSSD 16,9 ms (99,0 gegen 115,9 ms). Die Zahlen unten bleiben gültig für
+> das, was sie messen; sie sind nur **keine** Aussage über die Werte, die der Anwender sieht.
+>
+> Ursache ist eine Abhängigkeit, die falsch herum zeigt: `analysis/glory_report.py` und
+> `analysis/report_export.py` importieren `compute_rr` aus `views/`. Solange die
+> Bereinigung in der Ansichtsschicht liegt, kann ein Benchmark der Analyseschicht sie nicht
+> treffen. Offen; festgehalten als `xfail(strict=True)` in
+> `tests/test_kennwert_integritaet.py::test_benchmark_und_anwendung_bereinigen_gleich` und
+> als Punkt 1.12 in `docs/REVIEW_TRACKER.md`.
+
 **Der Ausreißerfilter läuft auf beiden Seiten mit — bewusst.** Er entfernt Abweichungen über
 20 % vom lokalen Median und trifft damit genau die Intervalle, die ein verpasster Schlag
 erzeugt. Er könnte den Detektionsfehler also weitgehend auffangen. Ob er das tut, ist eine
@@ -89,6 +111,9 @@ nach Festlegung des Betreibers Aufgabe des Anwenders und nicht Gegenstand dieses
   Deshalb die Schichtung oben.
 * **30-Minuten-Ableitungen im Liegen.** Routine-EEGs dauern 20 Minuten und enthalten
   Wachheitswechsel und Hyperventilation.
+* **Nicht die Kette, die der Anwender sieht** (siehe den Kasten oben). Gemessen wird
+  `analysis/ecg.py::build_rr_series()`; Anwendung, PDF und Export rechnen über
+  `views/ecg_hrv.py::compute_rr()`.
 
 ## Durchführung
 

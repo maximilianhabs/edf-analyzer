@@ -38,6 +38,8 @@ SVES und VES ausdrücklich NICHT über die Form allein, sondern über die Einzel
 """
 from __future__ import annotations
 
+import logging
+
 import numpy as np
 
 # Grenzen des 3×3-Rasters als Vielfache des Median-RR. Ein Intervall gilt als „kurz" unter
@@ -248,3 +250,60 @@ def hrv_validity(excluded_pct: float, rhythm_verdict: str | None = None,
                                 "werden weiterhin berechnet und angezeigt, dürfen aber nicht "
                                 "als Maß der autonomen Regulation gedeutet werden."}[level]
     return {"level": level, "reasons": reasons, "note": note}
+
+
+def hrv_validity_fuer_aufnahme(n_roh: int, n_sauber: int, *, sig_uv=None, peaks=None,
+                               fs: float | None = None, edf_path: str | None = None,
+                               channel: str | None = None) -> dict:
+    """Verwertbarkeit einer konkreten Aufnahme — EIN Rechenweg für App, PDF und Export.
+
+    `hrv_validity()` kennt drei Gründe, aber nur einer davon (der Ausschlussanteil) liegt an
+    den Aufrufstellen schon als Zahl vor. Die beiden anderen — Rhythmusverdikt und
+    Ektopieanteil — mussten bisher jede Aufrufstelle selbst beschaffen, und keine tat es:
+    der Aufruf lautete überall `hrv_validity(_excl_pct)`, womit die Vorhofflimmer- und die
+    Ektopie-Überstimmung toter Code mit grünen Tests waren (Befund 29.12.2026, siehe
+    [[project_edf_nebenbefunde]]). Diese Funktion beschafft beide, damit keine Aufrufstelle
+    es vergessen kann.
+
+    Entweder `sig_uv`/`peaks`/`fs` übergeben (wer sie ohnehin hat — glory_report), oder
+    `edf_path`/`channel` (dann wird hier erkannt, mit demselben polaritätssicheren Helfer wie
+    überall sonst). Ohne beides bleibt nur der Ausschlussanteil, und das Ergebnis sagt das.
+    """
+    excluded_pct = (100.0 * (1.0 - n_sauber / n_roh)) if n_roh else float("nan")
+
+    if sig_uv is None and edf_path and channel:
+        try:
+            from core.loader import load_edf
+            from analysis.ecg import detect_r_peaks_polarity_safe
+            _raw = load_edf(edf_path, preload=True)
+            _sig = _raw[:][0][_raw.ch_names.index(channel)].astype(float)
+            _sig -= _sig.mean()
+            fs = float(_raw.info["sfreq"])
+            sig_uv, peaks, _ = detect_r_peaks_polarity_safe(_sig, fs)
+            sig_uv = sig_uv * 1e6
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "Verwertbarkeitsprüfung: Signal nicht lesbar, nur Ausschlussanteil",
+                exc_info=True)
+            sig_uv = None
+
+    verdict, ectopy_pct = None, None
+    if sig_uv is not None and peaks is not None and fs and len(peaks) > 5:
+        try:
+            from analysis.rhythm_screening import classify_afib_risk
+            verdict = classify_afib_risk(sig_uv, peaks, fs).get("verdict")
+        except Exception:
+            logging.getLogger(__name__).warning("Rhythmusverdikt nicht bestimmbar",
+                                                exc_info=True)
+        try:
+            from analysis.ectopy_detection import ectopy_summary
+            ectopy_pct = ectopy_summary(sig_uv, peaks, fs).get("fraction_pct")
+        except Exception:
+            logging.getLogger(__name__).warning("Ektopieanteil nicht bestimmbar",
+                                                exc_info=True)
+
+    res = hrv_validity(excluded_pct, rhythm_verdict=verdict, ectopy_pct=ectopy_pct)
+    res["excluded_pct"] = excluded_pct
+    res["rhythm_verdict"] = verdict
+    res["ectopy_pct"] = ectopy_pct
+    return res

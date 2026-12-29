@@ -311,7 +311,27 @@ def _collect(edf, edf_path, age=None, is_pediatric=False):
     # ── Laborwert-Bewertung (dieselbe Quelle wie Standard-PDF/Excel, siehe
     # analysis/report_metadata.py) — ersetzt die reinen KPI-Kacheln durch Balken mit
     # Normbereich, User-Wunsch 2026-08-09. ────────────────────────────────────────────────
-    from analysis.report_metadata import grade_hrv, grade_eeg
+    from analysis.report_metadata import grade_hrv as _grade_hrv_roh
+    from analysis.report_metadata import grade_eeg
+    from analysis.poincare_morphology import hrv_validity_fuer_aufnahme
+
+    # Auch der visuelle Report benotete HRV ungeprueft — dieselbe Luecke wie in
+    # pdf_report/report_export (Befund 29.12.2026, [[project_edf_nebenbefunde]]). Der Haken
+    # greift fuer alle grade_hrv-Aufrufe dieser Funktion.
+    _rrd = locals().get("rr_data")
+    d["hrv_validity"] = (
+        hrv_validity_fuer_aufnahme(len(_rrd["rr_ms_raw"]), len(_rrd["rr_ms"]),
+                                   edf_path=edf_path, channel=ch)
+        if _rrd else None)
+    _nicht_verwertbar = bool(d["hrv_validity"] and d["hrv_validity"]["level"] != "ok")
+
+    def grade_hrv(*args, **kwargs):
+        g = dict(_grade_hrv_roh(*args, **kwargs))
+        if _nicht_verwertbar:
+            g["zone"] = "info"
+            g["label"] = "nicht verwertbar"
+            g["ref_text"] = "kein Normwertvergleich"
+        return g
     d["grades"] = {}
     # `v == v` allein reicht nicht: Fehlt der Wert ganz, ist `None == None` wahr und der
     # Zugriff stürzt ab (gefunden 2026-10-02 mit einer komplett artefaktbehafteten Aufnahme).
