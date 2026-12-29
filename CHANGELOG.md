@@ -5,6 +5,39 @@ Format angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.0.0/).
 
 ## [Unreleased]
 
+### Behoben — der Alpha-Peak bestätigte nur seine eigene Vorauswahl (29.12.2026)
+
+`_peak_freq()` war ein `argmax` innerhalb der Bandmaske. Ein argmax liefert immer einen Wert,
+und zwar immer einen aus dem Band: die Funktion konnte gar nichts anderes sagen als „Alpha
+gefunden". Gemessen an synthetischen Signalen ergab ein 6-Hz-Theta ohne jedes Alpha „8,00 Hz",
+eine Nulllinie ebenso, ein 3-Hz-Delta ebenso — und **weißes Rauschen ergab „12,00 Hz"**. Der
+Rauschfall ist der gefährlichste und stand nicht im Review: eine plausible Zahl fällt
+niemandem auf. Nachgelagerte Prüfungen halfen nicht, denn `glory_report._vorhanden()` siebt
+nur NaN, und NaN entstand nur bei einem einzigen Bin im Band, also praktisch nie.
+
+Ein Gipfel wird jetzt nur noch gemeldet, wenn es einen gibt. Zwei notwendige Bedingungen:
+
+1. **Lokales Maximum**, geprüft im gesamten Spektrum statt nur innerhalb der Maske. Nur so
+   bleibt ein verlangsamtes Alpha bei genau 8,0 Hz messbar — klinisch der wichtige Fall —
+   während der monoton fallende Ausläufer eines Theta-Gipfels auffliegt. Daran scheitern
+   Theta, Delta und die Nulllinie.
+2. **Prominenz über 5,0** gegenüber dem beidseitigen Untergrund (klassisch: beidseits
+   absteigen, bis die Kurve wieder über den Gipfel steigt). Daran scheitert weißes Rauschen,
+   das sehr wohl lokale Maxima hat, nur eben keine ausgeprägten.
+
+Die Schwelle ist zweifach kalibriert. Synthetisch über je 25 Rauschrealisierungen: ohne Alpha
+höchstens 2,47, schwächstes noch echtes Alpha (2 µV Sinus in 15 µV 1/f-Untergrund) mindestens
+24,58. Dann an 16 echten POL-Aufnahmen gegengeprüft, weil ein reiner Sinus die Prominenz
+überschätzt — echtes Alpha ist ein breiter Buckel auf steigendem 1/f-Untergrund, keine Linie.
+Dort liegen die Werte ebenfalls zweigeteilt: vier Aufnahmen mit kräftigem Alpha bei 12,5 bis
+39,2, die übrigen bei 1,08 bis 3,22. Die Lücke deckt sich, 5,0 liegt in beiden.
+
+Damit meldet die Kette „kein Alpha-Peak detektierbar", wo bisher eine Zahl stand. Bei wachem
+EEG mit geschlossenen Augen ändert sich nichts; bei Schläfrigkeit, offenen Augen oder
+Enzephalopathie fehlt ein abgrenzbarer Gipfel zu Recht. **Noch offen:** die Grenzfälle mit
+Prominenz zwischen 2 und 4 sind nicht am Spektrum gegengelesen. Bis das geschehen ist, gilt
+die Schwelle als plausibel, nicht als validiert.
+
 ### Behoben — HRV wurde benotet, ohne zu prüfen, ob sie überhaupt definiert ist (29.12.2026)
 
 HRV-Zeit- und Frequenzmaße sind über NN-Intervalle definiert. Bei Vorhofflimmern gibt es keine,

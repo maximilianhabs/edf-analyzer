@@ -40,9 +40,82 @@ def _band_power(freqs, psd, lo, hi):
     return float(np.trapezoid(psd[mask], freqs[mask])) if mask.sum() > 1 else 0.0
 
 
-def _peak_freq(freqs, psd, lo, hi):
+#: Ab welchem Vielfachen des beidseitigen Untergrunds ein lokales Maximum als Gipfel gilt.
+#: An synthetischen Signalen über je 25 Rauschrealisierungen gemessen (29.12.2026): ohne
+#: Alpha im Signal höchstens 2,47 (weißes Rauschen) bzw. 2,19 (reiner 1/f-Hintergrund), das
+#: schwächste noch echte Alpha (2 µV Sinus in 15 µV 1/f-Untergrund) mindestens 24,58. Der
+#: Abstand beträgt eine Größenordnung; 5,0 liegt sicher dazwischen und ist bewusst näher am
+#: Rauschen gewählt — ein echtes, schwaches Alpha zu unterdrücken wäre derselbe Fehler in die
+#: andere Richtung.
+#:
+#: An 16 echten POL-Aufnahmen gegengeprüft (O1/O2, PSDs gemittelt), weil ein reiner Sinus die
+#: Prominenz überschätzt: echtes Alpha ist ein breiter Buckel auf steigendem 1/f-Untergrund,
+#: nicht eine Linie. Dort liegen die Werte zweigeteilt — vier Aufnahmen mit kräftigem,
+#: dominantem Alpha bei 12,5 / 14,9 / 15,3 / 39,2 (Bandanteil 36 bis 63 %), die übrigen bei
+#: 1,08 bis 3,22 (Bandanteil 3,6 bis 27,4 %). Die Lücke zwischen 3,22 und 12,53 deckt sich mit
+#: der synthetischen Messung, 5,0 liegt in beiden. Die Schwelle trennt damit „Aufnahme mit
+#: ausgeprägtem Alpha-Rhythmus" von „Aufnahme ohne" — bei wachem, augengeschlossenem EEG ist
+#: das der Normalbefund, bei Schläfrigkeit, offenen Augen oder Enzephalopathie fehlt ein
+#: abgrenzbarer Gipfel zu Recht. Grenzfälle (Prominenz 2 bis 4) sind nicht am Spektrum
+#: gegengelesen und sollten es werden, bevor die Zahl als validiert gilt.
+PEAK_MIN_PROMINENZ = 5.0
+
+
+def _peak_freq(freqs, psd, lo, hi, min_prominenz: float = PEAK_MIN_PROMINENZ):
+    """Gipfelfrequenz im Band [lo, hi) — oder NaN, wenn es dort keinen Gipfel GIBT.
+
+    Vorher war das ein `argmax` innerhalb der Bandmaske. Ein argmax liefert immer einen Wert,
+    und zwar immer einen aus dem Band: die Funktion konnte ihre eigene Vorauswahl nur
+    bestätigen. Gemessen am 29.12.2026 (externes Review R8, Punkt 1.9 in
+    `docs/REVIEW_TRACKER.md`): ein 6-Hz-Theta ohne jedes Alpha ergab „8,00 Hz", eine
+    Nulllinie ebenso, und **weißes Rauschen ergab „12,00 Hz"** — der gefährlichste Fall, weil
+    eine plausible Zahl niemandem auffällt. Nachgelagerte Prüfungen halfen nicht: der Guard
+    im visuellen Report siebt nur NaN, und NaN entstand nur bei ≤1 Bin im Band, also praktisch
+    nie.
+
+    Zwei Bedingungen, beide notwendig:
+
+    1. **Lokales Maximum** — der Nachbar links und rechts muss tiefer liegen. Geprüft wird im
+       GESAMTEN Spektrum, nicht nur innerhalb der Maske: sonst scheitert ein echtes
+       verlangsamtes Alpha bei genau 8,0 Hz am Bandrand, während der monoton fallende
+       Ausläufer eines Theta-Gipfels als „Alpha" durchginge. Genau daran scheitern Theta,
+       Delta und die Nulllinie.
+    2. **Prominenz** — der Gipfel muss den beidseitigen Untergrund um `min_prominenz`
+       übertreffen. Beidseits wird abgestiegen, bis die Kurve wieder über den Gipfel steigt
+       (klassische Prominenz, Suchweite 6 Hz). Daran scheitert weißes Rauschen, das sehr wohl
+       lokale Maxima hat.
+
+    Rückgabe NaN heißt „kein Gipfel in diesem Band" und ist ein Ergebnis, kein Fehler. Der
+    Aufrufer zeigt „—" bzw. „Kein Alpha-Peak detektierbar" und benotet nicht.
+    """
     mask = (freqs >= lo) & (freqs < hi)
-    return float(freqs[mask][np.argmax(psd[mask])]) if mask.sum() > 1 else float("nan")
+    if mask.sum() < 3:
+        return float("nan")
+    idx = np.where(mask)[0]
+    i = int(idx[int(np.argmax(psd[mask]))])
+    spitze = float(psd[i])
+    if not np.isfinite(spitze) or spitze <= 0:
+        return float("nan")                      # Nulllinie, leeres oder kaputtes Spektrum
+    if i == 0 or i == len(psd) - 1:
+        return float("nan")                      # Randbin: keine Nachbarn zum Vergleichen
+    if not (psd[i - 1] <= spitze and psd[i + 1] <= spitze):
+        return float("nan")                      # kein lokales Maximum, nur ein Ausläufer
+
+    def _talsohle(richtung: int) -> float:
+        j, tief = i, spitze
+        while 0 < j < len(psd) - 1:
+            j += richtung
+            if psd[j] > spitze:
+                break
+            tief = min(tief, float(psd[j]))
+            if abs(freqs[j] - freqs[i]) > 6.0:
+                break
+        return tief
+
+    untergrund = max(_talsohle(-1), _talsohle(+1))
+    if untergrund > 0 and spitze / untergrund < min_prominenz:
+        return float("nan")                      # lokales Maximum, aber nur Rauschkräuselung
+    return float(freqs[i])
 
 
 # Bänder für die dominanzabhängige Peak-Erkennung (User-Konzept 2026-08-08): Delta-

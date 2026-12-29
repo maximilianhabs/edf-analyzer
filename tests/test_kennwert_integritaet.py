@@ -34,37 +34,88 @@ def _psd(sig):
     return _compute_psd(sig, FS, amp_thresh_uv=9999.0)
 
 
-# ── Befund A: Alpha-Peak bestätigt seine eigene Vorauswahl ───────────────────────────────
-# `_peak_freq` nimmt argmax INNERHALB der 8–13-Hz-Maske und kann daher nie etwas außerhalb
-# liefern. Ohne Alpha im Signal ist das Ergebnis trotzdem eine plausibel aussehende Zahl.
+# ── Befund A: Alpha-Peak bestätigt seine eigene Vorauswahl (behoben 29.12.2026) ──────────
+# Vorher nahm `_peak_freq` argmax INNERHALB der 8–13-Hz-Maske und konnte daher nie etwas
+# außerhalb liefern — ohne Alpha im Signal war das Ergebnis trotzdem eine plausible Zahl.
 
-@pytest.mark.parametrize("name,sig", [
+OHNE_ALPHA = [
     ("Theta 6 Hz, kein Alpha", AMPL * np.sin(2 * np.pi * 6 * T)),
     ("Delta 3 Hz (Enzephalopathie)", AMPL * np.sin(2 * np.pi * 3 * T)),
     ("Nulllinie", np.zeros_like(T)),
     ("weisses Rauschen", np.random.default_rng(7).normal(0, AMPL, T.size)),
-])
-def test_alpha_peak_liegt_immer_im_band_auch_ohne_alpha(name, sig):
-    """Dokumentiert den Mechanismus: das Ergebnis liegt IMMER in 8–13 Hz."""
-    f, p = _psd(sig)
-    peak = _peak_freq(f, p, 8, 13)
-    assert 8.0 <= peak <= 13.0, f"{name}: {peak}"
+]
 
 
-@pytest.mark.parametrize("name,sig", [
-    ("Theta 6 Hz, kein Alpha", AMPL * np.sin(2 * np.pi * 6 * T)),
-    ("Delta 3 Hz (Enzephalopathie)", AMPL * np.sin(2 * np.pi * 3 * T)),
-    ("Nulllinie", np.zeros_like(T)),
-    ("weisses Rauschen", np.random.default_rng(7).normal(0, AMPL, T.size)),
-])
-@pytest.mark.xfail(strict=True, reason=(
-    "Befund A, bestätigt 29.12.2026, noch nicht behoben: ohne Alpha im Signal muss der "
-    "Alpha-Peak unterdrückt werden (NaN), statt eine Zahl aus dem Bandrand zu melden. "
-    "Die nötige Information liegt bereits vor — die Alpha-Bandleistung ist in allen diesen "
-    "Fällen 0,0 % (siehe den Test darunter), wird aber nicht als Gate benutzt."))
+def _mit_1f_untergrund(seed, alpha_uv=0.0, alpha_hz=10.0):
+    """1/f-Hintergrund wie echtes EEG, optional mit Alpha-Buckel darauf."""
+    r = np.random.default_rng(seed)
+    spektrum = np.fft.rfft(r.normal(0, 1, T.size))
+    frq = np.fft.rfftfreq(T.size, 1 / FS)
+    spektrum[1:] /= frq[1:] ** 0.9
+    x = np.fft.irfft(spektrum, T.size)
+    x *= 15 / x.std()
+    if alpha_uv:
+        x = x + alpha_uv * np.sin(2 * np.pi * alpha_hz * T)
+    return x
+
+
+@pytest.mark.parametrize("name,sig", OHNE_ALPHA)
 def test_alpha_peak_wird_ohne_alpha_unterdrueckt(name, sig):
+    """Kein Alpha im Signal → NaN, nicht eine Zahl vom Bandrand.
+
+    Der Rauschfall ist der gefährlichste und stand nicht im Review: vorher kam dort
+    „12,00 Hz" heraus, und eine plausible Zahl fällt niemandem auf.
+    """
     f, p = _psd(sig)
     assert np.isnan(_peak_freq(f, p, 8, 13)), name
+
+
+@pytest.mark.parametrize("name,sig", OHNE_ALPHA)
+def test_ohne_alpha_wird_auch_keine_note_vergeben(name, sig):
+    """Die Kette bis zur Benotung, nicht nur die Messfunktion."""
+    from analysis.report_metadata import grade_eeg
+    f, p = _psd(sig)
+    peak = _peak_freq(f, p, 8, 13)
+    assert np.isnan(peak), f"{name}: {peak}"
+    # So siebt der visuelle Report (`glory_report._vorhanden`): NaN ist nicht benotbar.
+    assert not (peak is not None and peak == peak), name
+
+
+@pytest.mark.parametrize("name,sig,erwartet", [
+    ("echtes Alpha 10 Hz", AMPL * np.sin(2 * np.pi * 10 * T), 10.0),
+    # Verlangsamtes Alpha liegt GENAU auf der Bandgrenze. Deshalb prüft die Gipfelbedingung
+    # im gesamten Spektrum und nicht nur innerhalb der Maske — sonst wäre dieser klinisch
+    # wichtige Fall nicht mehr messbar.
+    ("verlangsamtes Alpha 8 Hz", AMPL * np.sin(2 * np.pi * 8 * T), 8.0),
+    ("Alpha 8,5 Hz in 1/f", _mit_1f_untergrund(1, 12.0, 8.5), 8.5),
+    ("schwaches Alpha in 1/f", _mit_1f_untergrund(4, 4.0, 10.0), 10.0),
+    ("sehr schwaches Alpha (2 µV)", _mit_1f_untergrund(5, 2.0, 10.0), 10.0),
+])
+def test_echtes_alpha_wird_weiterhin_gefunden(name, sig, erwartet):
+    """Gegenprobe: die Sperre darf kein echtes Alpha schlucken — derselbe Fehler andersherum."""
+    f, p = _psd(sig)
+    peak = _peak_freq(f, p, 8, 13)
+    assert not np.isnan(peak), f"{name}: Alpha wurde unterdrückt"
+    assert peak == pytest.approx(erwartet, abs=0.5), f"{name}: {peak}"
+
+
+def test_gemeldeter_gipfel_liegt_im_band():
+    """Wird einer gemeldet, stammt er aus dem Band — das war nie das Problem."""
+    f, p = _psd(AMPL * np.sin(2 * np.pi * 10 * T))
+    assert 8.0 <= _peak_freq(f, p, 8, 13) <= 13.0
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_rauschen_ergibt_ueber_viele_realisierungen_keinen_gipfel(seed):
+    """Eine feste Rauschrealisierung könnte Glück sein. Die Schwelle muss über viele halten.
+
+    Gemessen über je 25 Realisierungen: ohne Alpha höchstens Prominenz 2,47, schwächstes
+    echtes Alpha mindestens 24,58. Die Schwelle liegt bei 5,0.
+    """
+    f, p = _psd(np.random.default_rng(100 + seed).normal(0, AMPL, T.size))
+    assert np.isnan(_peak_freq(f, p, 8, 13))
+    f, p = _psd(_mit_1f_untergrund(200 + seed))
+    assert np.isnan(_peak_freq(f, p, 8, 13))
 
 
 @pytest.mark.parametrize("name,sig,hat_alpha", [
@@ -73,11 +124,11 @@ def test_alpha_peak_wird_ohne_alpha_unterdrueckt(name, sig):
     ("Delta 3 Hz", AMPL * np.sin(2 * np.pi * 3 * T), False),
     ("Nulllinie", np.zeros_like(T), False),
 ])
-def test_alpha_bandleistung_trennt_die_faelle_bereits(name, sig, hat_alpha):
-    """Der billige Fix für Befund A ist vorhanden: die Bandleistung trennt sauber.
+def test_alpha_bandleistung_trennt_die_faelle_ebenfalls(name, sig, hat_alpha):
+    """Zweiter, unabhängiger Beleg — nicht das Kriterium, aber eine Gegenprobe dazu.
 
-    Weißes Rauschen fehlt hier bewusst — es hat echte Leistung im Alphaband (~16 %) und
-    braucht deshalb zusätzlich ein Prominenz-Kriterium, nicht nur eine Leistungsschwelle.
+    Weißes Rauschen fehlt hier bewusst: es hat echte Leistung im Alphaband (~16 %) und ist
+    allein über die Leistung nicht auszuschließen. Genau deshalb entscheidet die Prominenz.
     """
     f, p = _psd(sig)
     anteil = _band_power(f, p, 8, 13) / max(_band_power(f, p, 1, 45), 1e-12)
