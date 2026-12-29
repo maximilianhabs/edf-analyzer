@@ -171,7 +171,7 @@ def _quiet_window(edf, dur, segments, win=10.0):
 
 def _collect(edf, edf_path, age=None, is_pediatric=False):
     """Alle Daten für die Panels einmal einsammeln."""
-    from analysis.spectral import _compute_psd, _band_power, _peak_freq
+    from analysis.spectral import _compute_psd, _band_power, alpha_peak
     d = {"sf": edf["sfreq"], "dur": edf["duration_s"], "em": edf.get("eeg_map", {})}
     sf, dur, em = d["sf"], d["dur"], d["em"]
 
@@ -215,7 +215,14 @@ def _collect(edf, edf_path, age=None, is_pediatric=False):
             bp = {n: _band_power(f, p, lo, hi) for n, lo, hi, _ in BANDS}
             tot = sum(bp.values()) or 1
             d["rel"] = {k: v / tot * 100 for k, v in bp.items()}
-            d["alpha_peak"] = _peak_freq(f, p, 8, 13)
+            # Mit Gütemaß statt nackter Zahl: ein Alpha-Peak ist nur so viel wert wie die
+            # Spur, aus der er stammt. `alpha_peak()` siebt hochfrequent gestörte und
+            # verlangsamte Aufnahmen aus und bewertet den Rest über die Streuung der
+            # epochenweisen Lage (Gegenlesen durch den Nutzer 29.12.2026).
+            d["alpha"] = alpha_peak(f, p, sig=d.get("post"), fs=sf)
+            d["alpha_peak"] = (d["alpha"]["hz"]
+                               if d["alpha"]["guete"] in ("gut", "maessig", "unsicher")
+                               else float("nan"))
             d["dar"] = bp["Delta"] / (bp["Alpha"] or 1e-9)
             # Zweites Auswertungsziel: Verlauf über alle sauberen 60-s-Abschnitte (Review R7)
             try:
@@ -337,7 +344,10 @@ def _collect(edf, edf_path, age=None, is_pediatric=False):
     # Zugriff stürzt ab (gefunden 2026-10-02 mit einer komplett artefaktbehafteten Aufnahme).
     def _vorhanden(v):
         return v is not None and v == v
-    if _vorhanden(d.get("alpha_peak")):
+    # Benotet wird nur ein Gipfel, dessen Lage über die Epochen hält. Bei „unsicher" steht
+    # die Zahl weiterhin im Report, aber ohne Normwertvergleich — dieselbe Linie wie bei der
+    # HRV-Verwertbarkeit: die Zahl verschweigen wäre falsch, sie benoten auch.
+    if _vorhanden(d.get("alpha_peak")) and d.get("alpha", {}).get("guete") in ("gut", "maessig"):
         d["grades"]["alpha_peak"] = grade_eeg("ap_post", d["alpha_peak"], age=age)
     if _vorhanden(d.get("par")):
         d["grades"]["par"] = grade_eeg("par", d["par"], age=age)

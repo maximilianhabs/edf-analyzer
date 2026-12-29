@@ -32,11 +32,33 @@ höchstens 2,47, schwächstes noch echtes Alpha (2 µV Sinus in 15 µV 1/f-Unter
 Dort liegen die Werte ebenfalls zweigeteilt: vier Aufnahmen mit kräftigem Alpha bei 12,5 bis
 39,2, die übrigen bei 1,08 bis 3,22. Die Lücke deckt sich, 5,0 liegt in beiden.
 
-Damit meldet die Kette „kein Alpha-Peak detektierbar", wo bisher eine Zahl stand. Bei wachem
-EEG mit geschlossenen Augen ändert sich nichts; bei Schläfrigkeit, offenen Augen oder
-Enzephalopathie fehlt ein abgrenzbarer Gipfel zu Recht. **Noch offen:** die Grenzfälle mit
-Prominenz zwischen 2 und 4 sind nicht am Spektrum gegengelesen. Bis das geschehen ist, gilt
-die Schwelle als plausibel, nicht als validiert.
+**Nachtrag vom selben Tag, nach Gegenlesen durch den Nutzer an acht Aufnahmen:** die
+Prominenzschwelle war falsch und ist wieder entfernt. Der Nutzer vergibt einen Alpha-Peak bei
+einer Prominenz von 1,60 und verwirft bei 1,27 — die Bereiche überlappen, eine trennende Zahl
+auf der Gipfelhöhe gibt es nicht. Fünf von acht Aufnahmen hätte die Schwelle zu Unrecht
+verworfen. Auch die Streuung der Lage über die Epochen trennt nicht allein (1,10 bei „ja"
+gegen 1,14 bei „nein").
+
+Was trennt, sind die Gründe, die der Nutzer selbst nennt. Beide sind messbar, und beide
+betreffen nicht den Gipfel, sondern die Aufnahme:
+
+* **hochfrequente Störung** — „viel EMG-Artefakt, keine schönen Frequenzen". Anteil der
+  Leistung über 25 Hz: die so beurteilte Aufnahme liegt bei 12,9 %, alle übrigen bei 0,7 bis
+  2,7 %. Dasselbe Kriterium fängt weißes Rauschen (17 %), und zwar über eine physikalische
+  Eigenschaft statt über eine gesetzte Gipfelhöhe.
+* **Verlangsamung** — „sehr verlangsamtes EEG, da sollte kein Peak detektiert werden".
+  Alpha/Theta: die so beurteilte Aufnahme liegt bei 0,34, alle als Alpha gelesenen bei ≥ 0,73.
+
+Bleibt ein Gipfel übrig, wird er gemeldet **und bewertet** statt verworfen — das vom Nutzer
+gewünschte Gütemaß. Es ist die Streuung der epochenweisen Gipfelfrequenz und bildet sein
+Urteil ab: die Aufnahmen, die er „lehrbuchartig" und „verlässlich" nannte, liegen bei SD 0,27
+und 0,35 Hz, die „schwer darstellbaren" bei 1,08 bis 1,22 Hz. Benotet wird nur bei „gut" oder
+„mäßig"; bei „unsicher" steht die Zahl weiterhin im Report, aber ohne Normwertvergleich —
+dieselbe Linie wie bei der HRV-Verwertbarkeit.
+
+Damit stimmen alle 16 Prüffälle: acht synthetische und die acht vom Nutzer beurteilten
+Aufnahmen. Die alphaspezifischen Gründe stehen in `alpha_peak()`, nicht in `_peak_freq()`,
+das auch für Delta, Theta und Beta benutzt wird.
 
 ### Behoben — HRV wurde benotet, ohne zu prüfen, ob sie überhaupt definiert ist (29.12.2026)
 

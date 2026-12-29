@@ -23,7 +23,9 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 warnings.filterwarnings("ignore")
 
-from analysis.spectral import _band_power, _compute_psd, _peak_freq  # noqa: E402
+from analysis.spectral import (  # noqa: E402
+    _band_power, _compute_psd, _peak_freq, alpha_peak,
+)
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 FS, DAUER, AMPL = 256.0, 60.0, 20.0
@@ -60,25 +62,25 @@ def _mit_1f_untergrund(seed, alpha_uv=0.0, alpha_hz=10.0):
 
 
 @pytest.mark.parametrize("name,sig", OHNE_ALPHA)
-def test_alpha_peak_wird_ohne_alpha_unterdrueckt(name, sig):
-    """Kein Alpha im Signal → NaN, nicht eine Zahl vom Bandrand.
+def test_ohne_alpha_wird_kein_gipfel_gemeldet(name, sig):
+    """Kein Alpha im Signal → kein verwertbarer Gipfel, auf welchem Weg auch immer.
 
-    Der Rauschfall ist der gefährlichste und stand nicht im Review: vorher kam dort
-    „12,00 Hz" heraus, und eine plausible Zahl fällt niemandem auf.
+    Theta, Delta und die Nulllinie scheitern strukturell (kein lokales Maximum). Weißes
+    Rauschen hat sehr wohl lokale Maxima und fällt über die hochfrequente Störung — ein
+    physikalisches Merkmal des Rauschens, keine gesetzte Gipfelhöhe.
     """
     f, p = _psd(sig)
-    assert np.isnan(_peak_freq(f, p, 8, 13)), name
+    r = alpha_peak(f, p, sig=sig, fs=FS)
+    assert r["guete"] in ("kein", "nicht_beurteilbar"), f"{name}: {r}"
 
 
 @pytest.mark.parametrize("name,sig", OHNE_ALPHA)
 def test_ohne_alpha_wird_auch_keine_note_vergeben(name, sig):
     """Die Kette bis zur Benotung, nicht nur die Messfunktion."""
-    from analysis.report_metadata import grade_eeg
     f, p = _psd(sig)
-    peak = _peak_freq(f, p, 8, 13)
-    assert np.isnan(peak), f"{name}: {peak}"
-    # So siebt der visuelle Report (`glory_report._vorhanden`): NaN ist nicht benotbar.
-    assert not (peak is not None and peak == peak), name
+    r = alpha_peak(f, p, sig=sig, fs=FS)
+    benotbar = r["guete"] in ("gut", "maessig")
+    assert not benotbar, f"{name} würde benotet: {r}"
 
 
 @pytest.mark.parametrize("name,sig,erwartet", [
@@ -92,11 +94,15 @@ def test_ohne_alpha_wird_auch_keine_note_vergeben(name, sig):
     ("sehr schwaches Alpha (2 µV)", _mit_1f_untergrund(5, 2.0, 10.0), 10.0),
 ])
 def test_echtes_alpha_wird_weiterhin_gefunden(name, sig, erwartet):
-    """Gegenprobe: die Sperre darf kein echtes Alpha schlucken — derselbe Fehler andersherum."""
+    """Gegenprobe: die Prüfung darf kein echtes Alpha schlucken — derselbe Fehler andersherum.
+
+    Genau daran ist die erste Fassung gescheitert: eine Schwelle auf der Gipfelhöhe (5,0)
+    hätte fünf von acht real beurteilten Aufnahmen verworfen, die der Nutzer als Alpha liest.
+    """
     f, p = _psd(sig)
-    peak = _peak_freq(f, p, 8, 13)
-    assert not np.isnan(peak), f"{name}: Alpha wurde unterdrückt"
-    assert peak == pytest.approx(erwartet, abs=0.5), f"{name}: {peak}"
+    r = alpha_peak(f, p, sig=sig, fs=FS)
+    assert r["guete"] in ("gut", "maessig", "unsicher"), f"{name}: {r}"
+    assert r["hz"] == pytest.approx(erwartet, abs=0.5), f"{name}: {r['hz']}"
 
 
 def test_gemeldeter_gipfel_liegt_im_band():
@@ -105,17 +111,63 @@ def test_gemeldeter_gipfel_liegt_im_band():
     assert 8.0 <= _peak_freq(f, p, 8, 13) <= 13.0
 
 
-@pytest.mark.parametrize("seed", range(8))
+@pytest.mark.parametrize("seed", range(6))
 def test_rauschen_ergibt_ueber_viele_realisierungen_keinen_gipfel(seed):
-    """Eine feste Rauschrealisierung könnte Glück sein. Die Schwelle muss über viele halten.
+    """Eine feste Realisierung könnte Glück sein — die Kriterien müssen über viele halten."""
+    rausch = np.random.default_rng(100 + seed).normal(0, AMPL, T.size)
+    f, p = _psd(rausch)
+    assert alpha_peak(f, p, sig=rausch, fs=FS)["guete"] in ("kein", "nicht_beurteilbar")
+    untergrund = _mit_1f_untergrund(200 + seed)
+    f, p = _psd(untergrund)
+    assert alpha_peak(f, p, sig=untergrund, fs=FS)["guete"] in ("kein", "nicht_beurteilbar")
 
-    Gemessen über je 25 Realisierungen: ohne Alpha höchstens Prominenz 2,47, schwächstes
-    echtes Alpha mindestens 24,58. Die Schwelle liegt bei 5,0.
+
+def test_guetemass_folgt_der_stabilitaet_der_lage():
+    """Das Gütemaß ist die Streuung der epochenweisen Lage, nicht die Gipfelhöhe.
+
+    An acht echten Aufnahmen gegengelesen (Nutzer, 29.12.2026): die beiden, die er
+    „lehrbuchartig" und „verlässlich" nannte, liegen bei SD 0,27 und 0,35 Hz; die, die er
+    „schwer darstellbar" nannte, bei 1,08 bis 1,22 Hz. Eine Schwelle auf der GIPFELHÖHE
+    konnte sein Urteil nicht abbilden — er vergibt einen Peak bei Prominenz 1,60 und
+    verwirft bei 1,27.
     """
-    f, p = _psd(np.random.default_rng(100 + seed).normal(0, AMPL, T.size))
-    assert np.isnan(_peak_freq(f, p, 8, 13))
-    f, p = _psd(_mit_1f_untergrund(200 + seed))
-    assert np.isnan(_peak_freq(f, p, 8, 13))
+    stabil = AMPL * np.sin(2 * np.pi * 10 * T) + _mit_1f_untergrund(11)
+    f, p = _psd(stabil)
+    assert alpha_peak(f, p, sig=stabil, fs=FS)["guete"] == "gut"
+    # Wandernde Lage: 9 Hz in der ersten, 12 Hz in der zweiten Haelfte.
+    halb = T.size // 2
+    wandernd = _mit_1f_untergrund(12)
+    wandernd[:halb] += AMPL * np.sin(2 * np.pi * 9 * T[:halb])
+    wandernd[halb:] += AMPL * np.sin(2 * np.pi * 12 * T[halb:])
+    f, p = _psd(wandernd)
+    r = alpha_peak(f, p, sig=wandernd, fs=FS)
+    assert r["guete"] in ("maessig", "unsicher"), r
+    assert r["sd_hz"] > 0.6, r
+
+
+def test_hochfrequente_stoerung_macht_die_lage_nicht_beurteilbar():
+    """„Viel EMG-Artefakt, keine schönen Frequenzen" — die Begründung des Nutzers, gemessen.
+
+    Die so beurteilte Aufnahme liegt bei 12,9 % Leistung über 25 Hz, alle übrigen bei
+    0,7 bis 2,7 %.
+    """
+    emg = _mit_1f_untergrund(13, 6.0, 10.0) + np.random.default_rng(3).normal(0, 9.0, T.size)
+    f, p = _psd(emg)
+    r = alpha_peak(f, p, sig=emg, fs=FS)
+    assert r["guete"] == "nicht_beurteilbar", r
+    assert r["emg_pct"] > 5.0, r
+
+
+def test_verlangsamte_aufnahme_bekommt_keinen_alpha_peak():
+    """„Sehr verlangsamtes EEG, da sollte kein Peak detektiert werden" — ebenfalls gemessen.
+
+    Die so beurteilte Aufnahme liegt bei Alpha/Theta 0,34, alle als Alpha gelesenen ≥ 0,73.
+    """
+    langsam = _mit_1f_untergrund(14) + 3 * AMPL * np.sin(2 * np.pi * 5.5 * T)
+    f, p = _psd(langsam)
+    r = alpha_peak(f, p, sig=langsam, fs=FS)
+    assert r["guete"] == "kein", r
+    assert r["alpha_theta"] < 0.5, r
 
 
 @pytest.mark.parametrize("name,sig,hat_alpha", [

@@ -40,53 +40,24 @@ def _band_power(freqs, psd, lo, hi):
     return float(np.trapezoid(psd[mask], freqs[mask])) if mask.sum() > 1 else 0.0
 
 
-#: Ab welchem Vielfachen des beidseitigen Untergrunds ein lokales Maximum als Gipfel gilt.
-#: An synthetischen Signalen über je 25 Rauschrealisierungen gemessen (29.12.2026): ohne
-#: Alpha im Signal höchstens 2,47 (weißes Rauschen) bzw. 2,19 (reiner 1/f-Hintergrund), das
-#: schwächste noch echte Alpha (2 µV Sinus in 15 µV 1/f-Untergrund) mindestens 24,58. Der
-#: Abstand beträgt eine Größenordnung; 5,0 liegt sicher dazwischen und ist bewusst näher am
-#: Rauschen gewählt — ein echtes, schwaches Alpha zu unterdrücken wäre derselbe Fehler in die
-#: andere Richtung.
-#:
-#: An 16 echten POL-Aufnahmen gegengeprüft (O1/O2, PSDs gemittelt), weil ein reiner Sinus die
-#: Prominenz überschätzt: echtes Alpha ist ein breiter Buckel auf steigendem 1/f-Untergrund,
-#: nicht eine Linie. Dort liegen die Werte zweigeteilt — vier Aufnahmen mit kräftigem,
-#: dominantem Alpha bei 12,5 / 14,9 / 15,3 / 39,2 (Bandanteil 36 bis 63 %), die übrigen bei
-#: 1,08 bis 3,22 (Bandanteil 3,6 bis 27,4 %). Die Lücke zwischen 3,22 und 12,53 deckt sich mit
-#: der synthetischen Messung, 5,0 liegt in beiden. Die Schwelle trennt damit „Aufnahme mit
-#: ausgeprägtem Alpha-Rhythmus" von „Aufnahme ohne" — bei wachem, augengeschlossenem EEG ist
-#: das der Normalbefund, bei Schläfrigkeit, offenen Augen oder Enzephalopathie fehlt ein
-#: abgrenzbarer Gipfel zu Recht. Grenzfälle (Prominenz 2 bis 4) sind nicht am Spektrum
-#: gegengelesen und sollten es werden, bevor die Zahl als validiert gilt.
-PEAK_MIN_PROMINENZ = 5.0
-
-
-def _peak_freq(freqs, psd, lo, hi, min_prominenz: float = PEAK_MIN_PROMINENZ):
+def _peak_freq(freqs, psd, lo, hi):
     """Gipfelfrequenz im Band [lo, hi) — oder NaN, wenn es dort keinen Gipfel GIBT.
 
     Vorher war das ein `argmax` innerhalb der Bandmaske. Ein argmax liefert immer einen Wert,
     und zwar immer einen aus dem Band: die Funktion konnte ihre eigene Vorauswahl nur
-    bestätigen. Gemessen am 29.12.2026 (externes Review R8, Punkt 1.9 in
-    `docs/REVIEW_TRACKER.md`): ein 6-Hz-Theta ohne jedes Alpha ergab „8,00 Hz", eine
-    Nulllinie ebenso, und **weißes Rauschen ergab „12,00 Hz"** — der gefährlichste Fall, weil
-    eine plausible Zahl niemandem auffällt. Nachgelagerte Prüfungen halfen nicht: der Guard
-    im visuellen Report siebt nur NaN, und NaN entstand nur bei ≤1 Bin im Band, also praktisch
-    nie.
+    bestätigen. Gemessen am 29.12.2026 (Review R8, Punkt 1.9 in `docs/REVIEW_TRACKER.md`):
+    6-Hz-Theta ohne jedes Alpha ergab „8,00 Hz", eine Nulllinie ebenso, weißes Rauschen
+    „12,00 Hz" — der gefährlichste Fall, weil eine plausible Zahl niemandem auffällt.
 
-    Zwei Bedingungen, beide notwendig:
+    Geprüft wird hier nur, was für JEDES Band gilt: es muss überhaupt Leistung geben, und die
+    Stelle muss ein **lokales Maximum im gesamten Spektrum** sein. Im gesamten, nicht nur
+    innerhalb der Maske — sonst scheitert ein echtes verlangsamtes Alpha bei genau 8,0 Hz am
+    Bandrand, während der monoton fallende Ausläufer eines Theta-Gipfels als „Alpha"
+    durchginge. Genau daran scheitern Theta, Delta und die Nulllinie.
 
-    1. **Lokales Maximum** — der Nachbar links und rechts muss tiefer liegen. Geprüft wird im
-       GESAMTEN Spektrum, nicht nur innerhalb der Maske: sonst scheitert ein echtes
-       verlangsamtes Alpha bei genau 8,0 Hz am Bandrand, während der monoton fallende
-       Ausläufer eines Theta-Gipfels als „Alpha" durchginge. Genau daran scheitern Theta,
-       Delta und die Nulllinie.
-    2. **Prominenz** — der Gipfel muss den beidseitigen Untergrund um `min_prominenz`
-       übertreffen. Beidseits wird abgestiegen, bis die Kurve wieder über den Gipfel steigt
-       (klassische Prominenz, Suchweite 6 Hz). Daran scheitert weißes Rauschen, das sehr wohl
-       lokale Maxima hat.
-
-    Rückgabe NaN heißt „kein Gipfel in diesem Band" und ist ein Ergebnis, kein Fehler. Der
-    Aufrufer zeigt „—" bzw. „Kein Alpha-Peak detektierbar" und benotet nicht.
+    Ob ein gefundener Gipfel auch *beurteilbar* ist, hängt vom Band ab und steht deshalb
+    nicht hier, sondern in `alpha_peak()`. Diese Funktion wird auch für Delta, Theta und Beta
+    benutzt (dominantes Band), wo alphaspezifische Gründe nichts zu suchen haben.
     """
     mask = (freqs >= lo) & (freqs < hi)
     if mask.sum() < 3:
@@ -100,29 +71,119 @@ def _peak_freq(freqs, psd, lo, hi, min_prominenz: float = PEAK_MIN_PROMINENZ):
         return float("nan")                      # Randbin: keine Nachbarn zum Vergleichen
     if not (psd[i - 1] <= spitze and psd[i + 1] <= spitze):
         return float("nan")                      # kein lokales Maximum, nur ein Ausläufer
-
-    def _talsohle(richtung: int) -> float:
-        j, tief = i, spitze
-        while 0 < j < len(psd) - 1:
-            j += richtung
-            if psd[j] > spitze:
-                break
-            tief = min(tief, float(psd[j]))
-            if abs(freqs[j] - freqs[i]) > 6.0:
-                break
-        return tief
-
-    untergrund = max(_talsohle(-1), _talsohle(+1))
-    if untergrund > 0 and spitze / untergrund < min_prominenz:
-        return float("nan")                      # lokales Maximum, aber nur Rauschkräuselung
     return float(freqs[i])
 
 
-# Bänder für die dominanzabhängige Peak-Erkennung (User-Konzept 2026-08-08): Delta-
-# Untergrenze bewusst 0,5Hz statt der 1,0Hz-Grenze in BANDS/BAND_DICT (dort für Bandpower-
-# Ratios etabliert, hier NICHT verändert) — sonst ließe sich ein sehr langsames Delta
-# (z. B. 0,5-0,8Hz bei schwerer Enzephalopathie/Koma) nicht von einem saubereren 1,5-2Hz-
-# Delta unterscheiden, genau der vom User genannte Anwendungsfall.
+#: Anteil der Leistung über 25 Hz, ab dem eine Spur als hochfrequent gestört gilt.
+EMG_GRENZE_PCT = 5.0
+#: Verhältnis Alpha- zu Theta-Leistung, unter dem die Aufnahme als verlangsamt gilt.
+ALPHA_THETA_GRENZE = 0.5
+#: Streuung der Gipfelfrequenz über die Epochen (Hz), bis zu der die Lage als gut gilt.
+ALPHA_SD_GUT, ALPHA_SD_MAESSIG = 0.6, 1.5
+
+
+def alpha_peak(freqs, psd, sig=None, fs=None, lo=8.0, hi=13.0) -> dict:
+    """Alpha-Gipfel mit Gütemaß statt eines harten Ja/Nein.
+
+    Hintergrund (Gegenlesen durch den Nutzer, 29.12.2026, acht echte Aufnahmen): eine Schwelle
+    auf der **Gipfelhöhe** kann das nicht leisten. Der Nutzer vergibt einen Alpha-Peak bei
+    einer Prominenz von 1,60 und verwirft bei 1,27 — die Bereiche überlappen, eine Zahl
+    dazwischen gibt es nicht. Auch die Streuung über die Epochen trennt nicht allein
+    (1,10 bei „ja" gegen 1,14 bei „nein").
+
+    Was trennt, sind die Gründe, die der Nutzer selbst nennt: „viel EMG-Artefakt, keine
+    schönen Frequenzen" und „sehr verlangsamtes EEG". Beide sind messbar und beide betreffen
+    nicht den Gipfel, sondern die Aufnahme:
+
+    * **hochfrequente Störung** — Anteil 25–45 Hz an 1–45 Hz über `EMG_GRENZE_PCT`. Gemessen:
+      die als EMG-gestört beurteilte Aufnahme liegt bei 12,9 %, alle übrigen bei 0,7 bis
+      2,7 %. Dasselbe Kriterium fängt weißes Rauschen (17 %) — über eine physikalische
+      Eigenschaft statt über eine gesetzte Gipfelhöhe.
+    * **Verlangsamung** — Alpha/Theta unter `ALPHA_THETA_GRENZE`. Die als verlangsamt
+      beurteilte Aufnahme liegt bei 0,34, alle als „Alpha vorhanden" beurteilten bei ≥ 0,73.
+
+    Bleibt ein Gipfel übrig, wird er **gemeldet und bewertet**, nicht verworfen. Das Gütemaß
+    ist die Streuung der epochenweisen Gipfelfrequenz, sofern `sig`/`fs` vorliegen — die vom
+    Nutzer gewünschte „Standardabweichung". Sie bildet sein Urteil ab: die beiden Aufnahmen,
+    die er „lehrbuchartig" bzw. „verlässlich" nannte, liegen bei 0,39 und 0,42 Hz; die, die er
+    „schwer darstellbar" nannte, bei 1,10 bis 1,28 Hz.
+
+    Rückgabe: {"hz", "guete": "gut"|"maessig"|"unsicher"|"nicht_beurteilbar"|"kein",
+               "grund", "sd_hz", "n_epochen", "emg_pct", "alpha_theta", "alpha_pct"}
+    """
+    aus = {"hz": float("nan"), "guete": "kein", "grund": "", "sd_hz": float("nan"),
+           "n_epochen": 0, "emg_pct": float("nan"), "alpha_theta": float("nan"),
+           "alpha_pct": float("nan")}
+    hz = _peak_freq(freqs, psd, lo, hi)
+    if hz != hz:
+        aus["grund"] = "kein lokales Maximum im Alphaband"
+        return aus
+    aus["hz"] = hz
+
+    gesamt = _band_power(freqs, psd, 1, 30)
+    if gesamt <= 0:
+        aus["grund"] = "keine Leistung"
+        return aus
+    aus["emg_pct"] = 100.0 * _band_power(freqs, psd, 25, 45) / max(
+        _band_power(freqs, psd, 1, 45), 1e-20)
+    theta = 100.0 * _band_power(freqs, psd, 4, 8) / gesamt
+    aus["alpha_pct"] = 100.0 * _band_power(freqs, psd, lo, hi) / gesamt
+    aus["alpha_theta"] = aus["alpha_pct"] / max(theta, 0.01)
+
+    if aus["emg_pct"] > EMG_GRENZE_PCT:
+        aus["guete"] = "nicht_beurteilbar"
+        aus["grund"] = (f"hochfrequente Störung: {aus['emg_pct']:.0f} % der Leistung über "
+                        f"25 Hz (Grenze {EMG_GRENZE_PCT:.0f} %)")
+        return aus
+    if aus["alpha_theta"] < ALPHA_THETA_GRENZE:
+        aus["guete"] = "kein"
+        aus["grund"] = (f"verlangsamte Grundaktivität: Alpha/Theta {aus['alpha_theta']:.2f} "
+                        f"(Grenze {ALPHA_THETA_GRENZE:.1f})")
+        return aus
+
+    if sig is not None and fs:
+        lagen = _epochen_gipfel(sig, fs, lo, hi)
+        aus["n_epochen"] = len(lagen)
+        if len(lagen) >= 5:
+            aus["sd_hz"] = float(np.std(lagen))
+            aus["hz"] = float(np.median(lagen))
+    sd = aus["sd_hz"]
+    if sd != sd:
+        aus["guete"] = "maessig"
+        aus["grund"] = "Lage über die Epochen nicht geprüft"
+    elif sd <= ALPHA_SD_GUT:
+        aus["guete"] = "gut"
+        aus["grund"] = f"Lage stabil (SD {sd:.2f} Hz über {aus['n_epochen']} Epochen)"
+    elif sd <= ALPHA_SD_MAESSIG:
+        aus["guete"] = "maessig"
+        aus["grund"] = f"Lage schwankt (SD {sd:.2f} Hz über {aus['n_epochen']} Epochen)"
+    else:
+        aus["guete"] = "unsicher"
+        aus["grund"] = f"Lage instabil (SD {sd:.2f} Hz über {aus['n_epochen']} Epochen)"
+    return aus
+
+
+def _epochen_gipfel(sig, fs, lo=8.0, hi=13.0, laenge=4.0, schritt=2.0, amp_grenze=150.0):
+    """Gipfelfrequenz je 4-s-Epoche — Grundlage des Gütemaßes.
+
+    Epochen über `amp_grenze` µV bleiben draußen, und es zählen nur Epochen mit einem echten
+    lokalen Maximum: eine Epoche ohne Gipfel soll die Streuung nicht auffüllen.
+    """
+    n = int(laenge * fs)
+    lagen = []
+    for start in range(0, max(1, len(sig) - n), max(1, int(schritt * fs))):
+        fenster = sig[start:start + n]
+        if len(fenster) < n:
+            break
+        if float(np.percentile(np.abs(fenster), 99)) > amp_grenze:
+            continue
+        f_e, p_e = _compute_psd(fenster, fs, amp_thresh_uv=9999.0)
+        if p_e is None:
+            continue
+        hz = _peak_freq(f_e, p_e, lo, hi)
+        if hz == hz:
+            lagen.append(hz)
+    return np.asarray(lagen, dtype=float)
 
 
 def _spectral_edge(freqs, psd, pct):
