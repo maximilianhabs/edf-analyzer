@@ -277,17 +277,40 @@ def test_bandsumme_stimmt_in_bandmitte(hz):
 
 
 @pytest.mark.parametrize("hz", [4.0, 8.0, 13.0])
-@pytest.mark.xfail(strict=True, reason=(
-    "Befund E, bestätigt 29.12.2026, noch nicht behoben: np.trapezoid über eine MASKIERTE "
-    "Teilmenge halbiert die Randbins, gemessen 116,7 statt 200 µV² (41,7 %). Über alle Bins "
-    "stimmt die Gesamtleistung, der Fehler entsteht erst beim Aufteilen. Fix: "
-    "np.sum(psd[mask]) * df statt np.trapezoid. An echtem EEG sind es ~2 Prozentpunkte in "
-    "den relativen Bandanteilen (Delta am stärksten, −14,5 % relativ) — systematisch, aber "
-    "kein Notfall."))
 def test_bandsumme_stimmt_auch_auf_der_bandgrenze(hz):
+    """Befund E, behoben 30.12.2026. Vorher halbierte `np.trapezoid` über die maskierte
+    Teilmenge die Randbins: gemessen 116,7 statt 200 µV², also 41,7 % zu wenig, und zwar
+    ausgerechnet dort, wo zwei Bänder sich ihre Grenze teilen."""
     f, p = _psd(AMPL * np.sin(2 * np.pi * hz * T))
     summe = sum(_band_power(f, p, lo, hi) for _, lo, hi in BAENDER)
     assert summe == pytest.approx(AMPL ** 2 / 2, rel=0.02)
+
+
+def test_bandflaeche_ist_die_einzige_quelle_der_bandleistung():
+    """Kein Modul darf `np.trapezoid` wieder auf eine maskierte Teilmenge loslassen.
+
+    Struktureller Test, weil der Fehler an acht Stellen gleichzeitig stand: Eine Zahl, die
+    nur beim AUFTEILEN falsch wird, fällt in keiner Gesamtprobe auf — die Gesamtleistung
+    stimmte die ganze Zeit.
+    """
+    import pathlib
+    treffer = []
+    for datei in list(pathlib.Path(ROOT).glob("analysis/*.py")) + list(pathlib.Path(ROOT).glob("views/*.py")):
+        for nr, zeile in enumerate(datei.read_text(encoding="utf-8").splitlines(), 1):
+            if "np.trapezoid(" in zeile and not zeile.lstrip().startswith("#"):
+                treffer.append(f"{datei.name}:{nr}")
+    assert not treffer, "np.trapezoid über Teilmengen zurück: " + ", ".join(treffer)
+
+
+def test_bandflaeche_vertraegt_ungleichmaessiges_frequenzraster():
+    """`np.gradient` liefert auch bei ungleichmäßigem Raster die Bin-Breite — das Lomb-
+    Scargle-Spektrum der HRV nutzt denselben Helfer."""
+    from analysis.spectral import bandflaeche
+    f_gleich = np.linspace(0.0, 10.0, 201)
+    p = np.ones_like(f_gleich)
+    assert bandflaeche(f_gleich, p, 2.0, 6.0) == pytest.approx(4.0, rel=0.02)
+    f_un = np.r_[np.linspace(0.0, 5.0, 51), np.linspace(5.1, 10.0, 150)]
+    assert bandflaeche(f_un, np.ones_like(f_un), 2.0, 6.0) == pytest.approx(4.0, rel=0.05)
 
 
 def test_gesamtleistung_ueber_alle_bins_ist_korrekt():

@@ -38,8 +38,9 @@ def lombscargle_hrv(rr_ms, t_s, n_freq: int = 1000):
     psd = P * 2.0 / m                          # rel. PSD (arbiträr, konsistent → für Form+Ratios)
 
     def _bp(band):
-        mk = (freqs >= band[0]) & (freqs < band[1])
-        return float(np.trapezoid(psd[mk], freqs[mk])) if mk.sum() > 1 else 0.0
+        # Bin-Breiten statt Trapezregel — siehe analysis/spectral.py::bandflaeche (R8, 1.13).
+        from analysis.spectral import bandflaeche
+        return bandflaeche(freqs, psd, band[0], band[1])
 
     def _peak(band):
         mk = (freqs >= band[0]) & (freqs < band[1])

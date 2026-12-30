@@ -5,6 +5,42 @@ Format angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.0.0/).
 
 ## [Unreleased]
 
+### Behoben — die Trapezregel halbierte die Randbins jedes Bandes (30.12.2026)
+
+`np.trapezoid` über eine **maskierte Teilmenge** gewichtet den ersten und letzten Stützpunkt
+nur halb. Schneidet man ein Frequenzband aus dem Spektrum heraus, sind das genau dessen
+Randbins — und weil benachbarte Bänder sich ihre Grenze teilen, fehlt diese halbe Leistung
+zweimal. Gemessen: ein 20-µV-Sinus genau auf einer Bandgrenze (4, 8 oder 13 Hz) ergab 116,7
+statt 200 µV², also **41,7 % zu wenig**.
+
+Das Tückische daran: Über **alle** Bins zusammen stimmte die Gesamtleistung die ganze Zeit
+(200,00 µV²). Der Fehler entstand erst beim Aufteilen und konnte deshalb in keiner
+Gesamtprobe auffallen.
+
+Der Fehler stand an **acht Stellen** in sechs Modulen — Bandleistung des EEG-Spektrums, der
+Report-Seite und des A/P-Gradienten, die drei Banddefinitionen der Aperiodik-Auswertung, die
+flattened power, sowie LF/HF der HRV im Welch- **und** im Lomb-Scargle-Pfad. Dort wiegt es
+doppelt, weil LF und HF sich ihre Grenze bei 0,15 Hz teilen und das Verhältnis daraus
+gebildet wird. Alle acht rechnen jetzt über `analysis/spectral.py::bandflaeche`, das die
+Leistung mit der Bin-Breite aus `np.gradient` summiert — bei gleichmäßigem Frequenzraster
+exakt `np.sum(psd[maske]) * df`, bei ungleichmäßigem (Lomb-Scargle) das Mittel der
+Nachbarabstände.
+
+**Wirkung an 16 echten Aufnahmen** (posteriores O1, ganze Aufnahme): Die absoluten
+Bandleistungen steigen um 2,2 bis 6,9 % — das ist die bisher verlorene halbe Randleistung.
+Die relativen Bandanteile verschieben sich um bis zu 1,4 Prozentpunkte, systematisch:
+**Delta nach oben** (Median +0,48, maximal +1,36 Punkte), **Beta nach unten** (Median −0,25,
+maximal −1,34), weil die steile 1/f-Flanke an beiden Delta-Rändern am meisten verlor. Der
+Delta/Alpha-Quotient steigt im Median um 1,9 %, maximal um 6,7 %. Die Schätzung des Reviews
+(rund 2 Prozentpunkte, Delta am stärksten) trifft damit in der Richtung und liegt in der
+Höhe leicht darüber.
+
+Ein struktureller Test hält den Zustand fest: `np.trapezoid` darf in `analysis/` und `views/`
+nicht mehr auf einer maskierten Teilmenge auftauchen.
+
+Damit sind **alle fünf Befunde des Reviews R8 behoben** (Punkte 1.9 bis 1.13 in
+`docs/REVIEW_TRACKER.md`).
+
 ### Behoben — zwei RR-Bereinigungsketten, jetzt eine (30.12.2026)
 
 Für dieselbe Aufnahme gab es zwei verschiedene Artefaktbereinigungen der RR-Reihe:

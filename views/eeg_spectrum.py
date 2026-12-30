@@ -210,8 +210,7 @@ def _compute_par(edf_path, t_start, t_end, a_lo, a_hi, multitaper, amp_thresh, o
         f, p = _compute_psd(sig[i0:i1], fs, multitaper=multitaper, amp_thresh_uv=amp_thresh)
         if f is None:
             continue
-        m = (f >= a_lo) & (f < a_hi)
-        area = float(np.trapezoid(p[m], f[m])) if m.sum() > 1 else float("nan")
+        area = _band_power(f, p, a_lo, a_hi) or float("nan")   # Bin-Breiten (R8, 1.13)
         r = fit_aperiodic(f, p, 1, 20)
         exp = r["exponent"] if r else float("nan")
         if pos[1] > 0.2:                            # anterior

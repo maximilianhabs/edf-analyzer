@@ -36,10 +36,9 @@ def _zone(val, lo, hi):
 
 
 def _psd_bandpower(freqs, psd, lo, hi):
-    mask = (freqs >= lo) & (freqs < hi)
-    if mask.sum() < 2:
-        return 0.0
-    return float(np.trapezoid(psd[mask], freqs[mask]))
+    """Bandleistung über die gemeinsame Quelle — Bin-Breiten statt Trapezregel (R8, 1.13)."""
+    from analysis.spectral import bandflaeche
+    return bandflaeche(freqs, psd, lo, hi)
 
 
 def _alpha_peak(freqs, psd, lo=8.0, hi=13.0):

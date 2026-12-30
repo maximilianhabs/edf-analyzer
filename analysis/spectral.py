@@ -35,9 +35,36 @@ def _highpass(sig: np.ndarray, fs: float, cutoff: float = 1.0) -> np.ndarray:
     return filtfilt(b, a, sig)
 
 
+def bandflaeche(freqs, psd, lo, hi):
+    """Leistung im Band [lo, hi) — Summe über die Bins, jeder mit seiner Bin-Breite.
+
+    **Nicht** `np.trapezoid` über die maskierte Teilmenge. Die Trapezregel gewichtet den
+    ersten und letzten Stützpunkt nur **halb**; schneidet man ein Band aus dem Spektrum
+    heraus, sind das die beiden Randbins des Bandes, und deren halbe Leistung fehlt. Die
+    Bänder teilen sich ihre Grenzen, also fehlt sie in der Summe zweimal.
+
+    Gemessen am 29.12.2026 (Review R8, Punkt 1.13 in `docs/REVIEW_TRACKER.md`): Ein reiner
+    20-µV-Sinus genau auf einer Bandgrenze (4, 8 oder 13 Hz) ergab 116,7 statt 200 µV²,
+    also **41,7 % zu wenig**. Über alle Bins zusammen stimmte die Gesamtleistung dagegen —
+    der Fehler entsteht erst beim Aufteilen, und genau deshalb fällt er in keiner
+    Gesamtprobe auf. An realistischem 1/f-plus-Alpha-Signal verschieben sich die relativen
+    Bandanteile um rund zwei Prozentpunkte, Delta am stärksten (steile 1/f-Flanke an beiden
+    Rändern).
+
+    `np.gradient` liefert die Bin-Breite auch bei ungleichmäßigem Frequenzraster (Mittel der
+    Nachbarabstände); bei gleichmäßigem Raster ist das exakt `df`, die Formel also dieselbe
+    wie `np.sum(psd[m]) * df`.
+    """
+    maske = (freqs >= lo) & (freqs < hi)
+    if maske.sum() < 1 or len(freqs) < 2:
+        return 0.0
+    breiten = np.gradient(np.asarray(freqs, dtype=float))
+    return float(np.sum(np.asarray(psd, dtype=float)[maske] * breiten[maske]))
+
+
 def _band_power(freqs, psd, lo, hi):
-    mask = (freqs >= lo) & (freqs < hi)
-    return float(np.trapezoid(psd[mask], freqs[mask])) if mask.sum() > 1 else 0.0
+    """Alter Name von :func:`bandflaeche` — bleibt, weil vielfach importiert."""
+    return bandflaeche(freqs, psd, lo, hi)
 
 
 def _peak_freq(freqs, psd, lo, hi):

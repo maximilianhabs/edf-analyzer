@@ -119,8 +119,10 @@ def flattened_power(res: dict, lo: float, hi: float) -> float:
     band = (f >= lo) & (f < hi)
     if band.sum() < 2:
         return float("nan")
-    flat = np.log10(np.clip(ratio[band], 1e-9, None))
-    return float(np.trapezoid(flat, f[band]))
+    # Bin-Breiten statt Trapezregel (R8, 1.13): auch hier gewichtete die Trapezregel die
+    # Randbins des Bandes nur halb — bei einem Gipfel am Bandrand fehlte die halbe Fläche.
+    flat = np.log10(np.clip(ratio, 1e-9, None))
+    return float(np.sum(flat[band] * np.gradient(np.asarray(f, dtype=float))[band]))
 
 
 def band_power_defs(freqs: np.ndarray, psd: np.ndarray, lo: float, hi: float,
@@ -130,10 +132,9 @@ def band_power_defs(freqs: np.ndarray, psd: np.ndarray, lo: float, hi: float,
       - relative: Fläche im Band / Fläche im Gesamtspektrum (full) × 100
       - flattened: Fläche unter dem aperiodik-bereinigten Spektrum (nur wenn res übergeben).
     """
-    m = (freqs >= lo) & (freqs < hi)
-    mf = (freqs >= full[0]) & (freqs < full[1])
-    area = float(np.trapezoid(psd[m], freqs[m])) if m.sum() > 1 else 0.0
-    total = float(np.trapezoid(psd[mf], freqs[mf])) if mf.sum() > 1 else 0.0
+    from analysis.spectral import bandflaeche
+    area = bandflaeche(freqs, psd, lo, hi)        # Bin-Breiten statt Trapezregel (R8, 1.13)
+    total = bandflaeche(freqs, psd, full[0], full[1])
     return {
         "absolute": float(np.log10(area)) if area > 0 else float("nan"),
         "relative": (area / total * 100.0) if total > 0 else float("nan"),

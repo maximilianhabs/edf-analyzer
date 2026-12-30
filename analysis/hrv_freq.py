@@ -101,11 +101,16 @@ def psd_burg(rr_even: np.ndarray, fs_interp: float = 4.0, order: int = 16, n_fre
 
 
 def band_power(freqs: np.ndarray, psd: np.ndarray, band: tuple) -> float:
-    """Integriert die PSD über ein Frequenzband (Trapezregel) → Power in ms²."""
-    mask = (freqs >= band[0]) & (freqs < band[1])
-    if mask.sum() < 2:
-        return 0.0
-    return float(np.trapezoid(psd[mask], freqs[mask]))
+    """Integriert die PSD über ein Frequenzband → Power in ms².
+
+    Bin-Breiten statt Trapezregel: `np.trapezoid` über eine maskierte Teilmenge
+    gewichtet die beiden Randbins nur halb (Review R8, Punkt 1.13 — an einem Sinus
+    genau auf der Bandgrenze fehlten 41,7 % der Leistung).
+    Bei LF/HF wiegt das doppelt, weil sich die Bänder ihre Grenze bei 0,15 Hz teilen und
+    das Verhältnis LF/HF daraus gebildet wird.
+    """
+    from analysis.spectral import bandflaeche
+    return bandflaeche(freqs, psd, band[0], band[1])
 
 
 def band_peak(freqs: np.ndarray, psd: np.ndarray, band: tuple):

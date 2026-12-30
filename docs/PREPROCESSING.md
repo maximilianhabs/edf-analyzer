@@ -141,7 +141,7 @@ hinausreichen muss.
 
 | Kennwert | Rechenweg | Besonderheit |
 |---|---|---|
-| Bandpower | Trapezintegral über das Band | Delta ab **1 Hz** (s. o.) |
+| Bandpower | Summe der Bins × Bin-Breite | Delta ab **1 Hz** (s. o.); **keine** Trapezregel, s. u. |
 | relative Power | Band / Summe der vier Bänder | |
 | Alpha-Peak (Default) | Schwerpunkt 8–13 Hz nach Abzug einer **linearen Baseline** zwischen den Bandrändern | verhindert, dass die Theta-Flanke den Schwerpunkt nach unten zieht |
 | SEF95 / Medianfrequenz | kumulierte Leistung mit linearer Bin-Interpolation | über das Ausgabeband 1–30 Hz |
@@ -149,6 +149,21 @@ hinausreichen muss.
 | Asymmetrie-Index | (L−R)/(L+R)·100 auf der **Leistung** | nicht auf der Amplitude |
 | LZC | am Median binarisiert, **auf 128 Hz umgetastet**, ≤ 8 Segmente à 5 s, 20 Surrogate | Umtastung nur hier, aus Laufzeitgründen |
 | Sample Entropy | m=2, r=0,2·SD, zentrales Segment ≤ 4000 Punkte | |
+
+**Warum keine Trapezregel.** `np.trapezoid` über eine maskierte Teilmenge gewichtet den
+ersten und letzten Stützpunkt nur halb — beim Herausschneiden eines Bandes sind das dessen
+Randbins. Da benachbarte Bänder sich ihre Grenze teilen, fehlt diese halbe Leistung zweimal.
+Gemessen (Review R8, Punkt 1.13): ein 20-µV-Sinus genau auf einer Bandgrenze ergab 116,7
+statt 200 µV². Über **alle** Bins stimmte die Gesamtleistung dagegen — der Fehler entstand
+erst beim Aufteilen und fiel deshalb in keiner Gesamtprobe auf. Seit dem 30.12.2026 rechnet
+`analysis/spectral.py::bandflaeche` mit der Bin-Breite aus `np.gradient` (bei gleichmäßigem
+Raster exakt `df`, bei ungleichmäßigem — Lomb-Scargle in der HRV — das Mittel der
+Nachbarabstände); alle Module nutzen diese eine Quelle.
+
+An echten Aufnahmen gemessen: Die **absoluten** Bandleistungen steigen dadurch um 2 bis 7 %,
+die **relativen** Anteile verschieben sich um bis zu 1,4 Prozentpunkte — Delta nach oben
+(Median +0,5), Beta nach unten (Median −0,25), weil die steile 1/f-Flanke an beiden
+Delta-Rändern am meisten verlor. Der Delta/Alpha-Quotient steigt im Median um 1,9 %.
 
 ---
 
