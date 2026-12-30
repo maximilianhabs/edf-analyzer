@@ -298,45 +298,64 @@ def test_gesamtleistung_ueber_alle_bins_ist_korrekt():
 
 # ── Befund D: Benchmark und Anwendung bereinigen RR-Serien verschieden ───────────────────
 
-def _app_bereinigung(rr):
-    """views/ecg_hrv.py::compute_rr — Hampel (MAD, k=3) + 25 % lokal (Fenster 6)."""
-    keep = (rr > 300) & (rr < 2000)
-    for i in range(len(rr)):
-        w = rr[max(0, i - 5):i + 6]
-        med = np.median(w)
-        mad = 1.4826 * np.median(np.abs(w - med))
-        if mad > 0 and abs(rr[i] - med) > 3.0 * mad:
-            keep[i] = False
-    for i in range(len(rr)):
-        w = rr[max(0, i - 6):i + 7]
-        med = np.median(w)
-        if med > 0 and abs(rr[i] - med) / med > 0.25:
-            keep[i] = False
-    return keep
-
-
-@pytest.mark.xfail(strict=True, reason=(
-    "Befund D, bestätigt 29.12.2026, noch nicht behoben: zwei verschiedene Bereinigungen. "
-    "benchmarks/run_hrv.py nutzt analysis/ecg.py::build_rr_series (3-stufig, 20 % vom "
-    "gleitenden Median); App, PDF und Export nutzen views/ecg_hrv.py::compute_rr (4-stufig, "
-    "Hampel + 25 % lokal). Der veröffentlichte Benchmark prüft damit eine Kette, die das "
-    "Produkt nicht benutzt. An sauberem synthetischem Sinus wirft die Benchmark-Kette ein "
-    "Vielfaches an Intervallen weg; an echten Aufnahmen gemessen bis ΔRMSSD 16,9 ms."))
 def test_benchmark_und_anwendung_bereinigen_gleich():
-    from analysis.ecg import build_rr_series
+    """Befund D, behoben 30.12.2026: eine Kette statt zweier.
+
+    Vorher nutzte `benchmarks/run_hrv.py` über `build_rr_series` eine 3-stufige Bereinigung
+    (20 % vom gleitenden Median), Oberfläche/PDF/Export dagegen die 4-stufige aus
+    `compute_rr`. Beide rechnen jetzt über `analysis.ecg.rr_artefaktmaske`.
+
+    Das Signal trifft den Fehlerfall wirklich: ein glatter Sinus reizt das 20-%-Kriterium
+    nie, erst 5 % Extrasystolen trennten die Ketten (Benchmark 10,0 %, App 6,5 %).
+    """
+    from analysis.ecg import build_rr_series, rr_artefaktmaske, rr_aus_datei  # noqa: F401
     rng = np.random.default_rng(3)
-    # Sinus mit 5 % Extrasystolen (kurz + kompensatorische Pause) — echte Schläge, keine
-    # Artefakte. Ein glatter Sinus ohne Ektopie reizt das 20-%-Kriterium nie, dort stimmen
-    # beide Ketten überein; die Divergenz entsteht genau am klinisch relevanten Fall.
     rr = 800 + rng.normal(0, 15, 400)
     for i in range(20, 399, 40):
         rr[i], rr[i + 1] = 500.0, 1100.0
     peaks = np.concatenate([[0], np.cumsum(rr)]) * FS / 1000.0
     serie = build_rr_series(peaks.astype(int), FS)
-    bench_raus = float(serie.artifact_mask.mean())
-    app_raus = float(1 - _app_bereinigung(np.asarray(serie.rr_ms, float)).mean())
-    assert bench_raus == pytest.approx(app_raus, abs=0.02), (
-        f"Benchmark verwirft {bench_raus:.1%}, App {app_raus:.1%}")
+    assert np.array_equal(serie.artifact_mask, rr_artefaktmaske(serie.rr_ms))
+
+
+def test_app_und_benchmark_rechnen_dieselbe_funktion():
+    """Härter als ein Zahlenvergleich: die Oberfläche darf gar keine eigene Kette mehr haben.
+
+    Ein Zahlenvergleich kann zufällig stimmen; dieser Test fällt, sobald jemand in
+    `views/ecg_hrv.py` wieder eine eigene Bereinigung einbaut. Geprüft wird am Quelltext,
+    weil die Gefahr eine strukturelle ist: zwei Ketten, die auseinanderlaufen.
+    """
+    quelle = open(os.path.join(ROOT, "views", "ecg_hrv.py"), encoding="utf-8").read()
+    assert "rr_aus_datei" in quelle, "compute_rr soll nur noch der gecachte Mantel sein"
+    for verraeter in ("def hampel(", "def local_pct_filter(", "1.4826"):
+        assert verraeter not in quelle, f"eigene Bereinigungslogik zurück in views/: {verraeter}"
+
+
+def test_dropout_stufe_verwirft_kein_quantisiertes_sinussignal():
+    """Die alte Dropout-Stufe (3 gleiche Werte in Folge) traf die Quantisierung, nicht den
+    Dropout. Gemessen am 30.12.2026 an 16 echten Aufnahmen: bei 200 Hz liegt das RR-Raster
+    bei 5 ms, `CA17732P` hat 71 verschiedene RR-Werte auf 1491 Intervallen und 25,2 %
+    gleiche Nachbarn — 295 Intervalle galten als „Dropout", alle bei 740–850 ms um den
+    RR-Median von 805 ms. Echter Dropout ergibt Läufe von Dutzenden.
+    """
+    from analysis.ecg import rr_artefaktmaske, RR_DROPOUT_LAUF
+    rng = np.random.default_rng(11)
+    roh = 800 + rng.normal(0, 12, 600)
+    gerastert = np.round(roh / 5.0) * 5.0          # 200 Hz → 5-ms-Raster
+    assert (np.diff(gerastert) == 0).mean() > 0.1, "Testsignal trifft den Fehlerfall nicht"
+    # Entscheidend ist nicht, dass gar nichts wegfällt (Hampel und Lokalfilter greifen auch
+    # bei sauberem Rauschen), sondern dass die RASTERUNG nichts kostet: dasselbe Signal
+    # ungerastert muss gleich viel verlieren. Mit der alten Schwelle 3 war das nicht so.
+    anteil_roh = float(rr_artefaktmaske(roh).mean())
+    anteil_gerastert = float(rr_artefaktmaske(gerastert).mean())
+    assert anteil_gerastert == pytest.approx(anteil_roh, abs=0.02), (
+        f"gerastert {anteil_gerastert:.1%} gegen ungerastert {anteil_roh:.1%}")
+
+    # Gegenprobe: ein echter Dropout wird weiterhin gefunden.
+    mit_dropout = np.r_[gerastert[:300], np.full(RR_DROPOUT_LAUF + 8, 500.0),
+                        gerastert[300:]]
+    maske = rr_artefaktmaske(mit_dropout)
+    assert maske[300:300 + RR_DROPOUT_LAUF + 8].all()
 
 
 # ── Befund C: die Verwertbarkeitssperre muss in JEDEM Ausgabeweg greifen ─────────────────

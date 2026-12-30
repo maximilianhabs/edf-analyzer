@@ -49,10 +49,8 @@ VERBOTEN = {
 #: echte Entflechtung — siehe Phase 3/5 des Backlogs.
 ERLAUBT = {
     "analysis/glory_report.py::views.eeg_spectrum",   # _compute_par (@st.cache_data)
-    "analysis/glory_report.py::views.ecg_hrv",        # compute_rr   (@st.cache_data)
     "analysis/report_export.py::views.eeg_spectrum",  # _compute_par
     "analysis/report_export.py::views.report",        # _compute_bandpower, _compute_hrv
-    "analysis/report_export.py::views.ecg_hrv",       # compute_rr
     "analysis/report_metadata.py::views.eeg_spectrum",  # _alpha_band (altersabhängig)
     "analysis/report_metadata.py::views.aperiodic",   # _age_expected_band
 }

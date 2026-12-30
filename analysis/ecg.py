@@ -412,40 +412,123 @@ def detect_r_peaks_validated(signal: np.ndarray, sfreq: float,
     return detect_r_peaks_validated_ex(signal, sfreq, method).peaks
 
 
-def build_rr_series(r_peaks: np.ndarray, sfreq: float) -> Optional[RRSeries]:
-    """
-    Erstellt eine RRSeries mit Artefakt-Maske aus R-Peak-Indizes.
+#: Untere/obere physiologische Grenze eines RR-Intervalls in ms.
+RR_MIN_MS, RR_MAX_MS = 300.0, 2000.0
+#: Hampel-Filter: halbes Fenster und Schwelle in robusten Standardabweichungen.
+RR_HAMPEL_HALBFENSTER, RR_HAMPEL_K = 5, 3.0
+#: Lokaler Medianvergleich: halbes Fenster und zulässige relative Abweichung.
+RR_LOKAL_HALBFENSTER, RR_LOKAL_MAX_ABW = 6, 0.25
+#: Globaler Medianvergleich: zulässiger Bereich als Vielfaches des Gesamtmedians.
+RR_GLOBAL_LO, RR_GLOBAL_HI = 0.5, 1.8
+#: Lauflänge identischer RR-Werte, ab der ein Signal-Dropout angenommen wird.
+#:
+#: Gemessen am 30.12.2026 an 16 echten Aufnahmen: Läufe gleicher RR-Werte entstehen dort
+#: durch die **Quantisierung** der Abtastrate, nicht durch Dropout. Bei 200 Hz liegt das
+#: RR-Raster bei 5 ms; eine regelmäßige Aufnahme hat dann nur wenige verschiedene Werte
+#: (`CA17732P`: 71 Werte auf 1491 Intervallen, 25,2 % gleiche Nachbarn) und die Läufe
+#: erreichen höchstens 8, meist 5. Ein echter Dropout — der Detektor erzeugt gleichmäßige
+#: Falschzacken — ergibt Läufe von Dutzenden (synthetisch geprüft: 40).
+#:
+#: Die alte Schwelle von 3 lag mitten im Quantisierungsbereich und verwarf dadurch
+#: ausgerechnet die **regelmäßigen** Aufnahmen: bei `CA17732P` 295 von 1491 Intervallen, die
+#: allesamt bei 740–850 ms liegen, also am RR-Median von 805 ms. Vorhofflimmern mit hoher
+#: Variabilität (111 verschiedene Werte) blieb unberührt — das Kriterium wirkte genau
+#: verkehrt herum. Die Schwelle 12 ist an 16 Aufnahmen plausibel, nicht validiert.
+RR_DROPOUT_LAUF = 12
 
-    Artefakt-Kriterien (3-stufig):
-      1. Physiologisch implausibel: RR < 300 ms oder > 2000 ms
-      2. Ektopische Schläge: Abweichung > 20% vom gleitenden Median (Fenster 5)
-      3. Signaldropout: aufeinanderfolgende identische RR-Werte
+
+def rr_artefaktmaske(rr_ms: np.ndarray) -> np.ndarray:
+    """Die **kanonische** Artefaktbereinigung einer RR-Reihe. True = Artefakt.
+
+    Eine Quelle für Anwendung, Reports und Benchmark. Bis 30.12.2026 gab es zwei Ketten
+    (Review R8, Punkt 1.12 in `docs/REVIEW_TRACKER.md`): diese Funktion hier — damals
+    3-stufig, direkt in `build_rr_series` — für Benchmark, Excel-Korrekturspalte und zwei
+    Seiten, und eine 4-stufige in `views/ecg_hrv.py::compute_rr` für Oberfläche, PDF und
+    Export. An echten Aufnahmen mit **identischen** R-Zacken wich der RMSSD um bis zu
+    13,7 ms ab (`CA17732P`: 10,0 gegen 23,7 ms, also mehr als das Doppelte), und die alte
+    Benchmark-Kette verwarf durchweg ein Vielfaches an Intervallen (bis zum Zwölffachen).
+    Kanonisch ist die Kette der Anwendung geworden, weil sie alle Hauptausgaben speist.
+
+    Stufen:
+      1. physiologisch implausibel (< `RR_MIN_MS`, > `RR_MAX_MS`) — hart ausgeschlossen,
+         und zwar **vor** den übrigen Stufen, damit ein Ausreißer die lokalen Mediane und
+         die robuste Streuung nicht mitverschiebt.
+      2. Hampel-Filter über den gleitenden Median (robuste Streuung, `RR_HAMPEL_K` × MAD).
+      3. globaler Medianvergleich (`RR_GLOBAL_LO`–`RR_GLOBAL_HI`), erst ab 10 Intervallen.
+      4. lokaler Medianvergleich über die Nachbarn (`RR_LOKAL_MAX_ABW`).
+      5. Signal-Dropout: Läufe identischer Werte ab `RR_DROPOUT_LAUF`.
+
+    Das Kriterium der alten Benchmark-Kette (> 20 % vom gleitenden Median über Fenster 5)
+    ist bewusst **nicht** übernommen: Bei absoluter Arrhythmie weicht per Definition jeder
+    Schlag stark vom Nachbarn ab, weshalb es dort systematisch echte Schläge verwarf
+    (Cross-Report-Abgleich 09.08.2026, SDNN +6,6 % an der Vorhofflimmer-Referenzdatei).
+    """
+    rr = np.asarray(rr_ms, dtype=float)
+    n = len(rr)
+    artefakt = np.zeros(n, dtype=bool)
+    if n == 0:
+        return artefakt
+
+    # Stufe 1 — physiologische Grenzen, hart und zuerst
+    plausibel = (rr > RR_MIN_MS) & (rr < RR_MAX_MS)
+    artefakt |= ~plausibel
+    rr1 = rr[plausibel]
+    if len(rr1) == 0:
+        return artefakt
+
+    behalten = np.ones(len(rr1), dtype=bool)
+
+    # Stufe 2 — Hampel
+    for i in range(len(rr1)):
+        lo = max(0, i - RR_HAMPEL_HALBFENSTER)
+        hi = min(len(rr1), i + RR_HAMPEL_HALBFENSTER + 1)
+        fenster = rr1[lo:hi]
+        med = np.median(fenster)
+        sigma = 1.4826 * np.median(np.abs(fenster - med))
+        if sigma > 0 and abs(rr1[i] - med) > RR_HAMPEL_K * sigma:
+            behalten[i] = False
+
+    # Stufe 3 — globaler Medianvergleich (nur bei genug Intervallen aussagekräftig)
+    if len(rr1) > 10:
+        global_median = np.median(rr1[behalten] if behalten.any() else rr1)
+        behalten &= (rr1 > global_median * RR_GLOBAL_LO) & (rr1 < global_median * RR_GLOBAL_HI)
+
+    # Stufe 4 — lokaler Medianvergleich über die Nachbarn (ohne den Wert selbst)
+    for i in range(len(rr1)):
+        lo = max(0, i - RR_LOKAL_HALBFENSTER)
+        hi = min(len(rr1), i + RR_LOKAL_HALBFENSTER + 1)
+        nachbarn = np.concatenate([rr1[lo:i], rr1[i + 1:hi]])
+        if len(nachbarn) < 3:
+            continue
+        lokal_med = np.median(nachbarn)
+        if lokal_med > 0 and abs(rr1[i] - lokal_med) / lokal_med > RR_LOKAL_MAX_ABW:
+            behalten[i] = False
+
+    # Stufe 5 — Signal-Dropout: lange Läufe identischer Werte
+    start = 0
+    for i in range(1, len(rr1) + 1):
+        if i == len(rr1) or rr1[i] != rr1[i - 1]:
+            if i - start >= RR_DROPOUT_LAUF:
+                behalten[start:i] = False
+            start = i
+
+    artefakt[np.where(plausibel)[0][~behalten]] = True
+    return artefakt
+
+
+def build_rr_series(r_peaks: np.ndarray, sfreq: float) -> Optional[RRSeries]:
+    """Erstellt eine RRSeries mit Artefakt-Maske aus R-Peak-Indizes.
+
+    Bereinigt wird über :func:`rr_artefaktmaske` — dieselbe Kette wie in Oberfläche, PDF
+    und Export. Vor dem 30.12.2026 rechnete diese Funktion eine eigene, strengere Kette;
+    siehe die Begründung dort.
     """
     if len(r_peaks) < 3:
         return None
 
-    rr_ms     = np.diff(r_peaks).astype(float) / sfreq * 1000
-    times_s   = r_peaks[:-1].astype(float) / sfreq
-    n         = len(rr_ms)
-    mask      = np.zeros(n, dtype=bool)
-
-    # Stufe 1: physiologische Grenzen
-    mask |= (rr_ms < 300) | (rr_ms > 2000)
-
-    # Stufe 2: ektopische Schläge — gleitender Median (Fenster 5)
-    half = 2
-    for i in range(n):
-        lo, hi = max(0, i - half), min(n, i + half + 1)
-        local_median = np.median(rr_ms[lo:hi])
-        if local_median > 0 and abs(rr_ms[i] - local_median) / local_median > 0.20:
-            mask[i] = True
-
-    # Stufe 3: Signal-Dropout (≥ 3 identische aufeinanderfolgende Werte)
-    for i in range(2, n):
-        if rr_ms[i] == rr_ms[i - 1] == rr_ms[i - 2]:
-            mask[i - 2 : i + 1] = True
-
-    return RRSeries(rr_ms=rr_ms, rr_times_s=times_s, artifact_mask=mask)
+    rr_ms   = np.diff(r_peaks).astype(float) / sfreq * 1000
+    times_s = r_peaks[:-1].astype(float) / sfreq
+    return RRSeries(rr_ms=rr_ms, rr_times_s=times_s, artifact_mask=rr_artefaktmaske(rr_ms))
 
 
 def compute_hrv_time_domain(rr_ms: np.ndarray) -> dict:
@@ -632,3 +715,83 @@ def dfa_alpha12(rr_ms: np.ndarray, scales1=(4, 16), scales2=(16, 64), overlap: f
 
     return {"alpha1": _slope(*scales1), "alpha2": _slope(*scales2),
             "scales": scales, "F": [F[n] for n in scales]}
+
+
+def rr_aus_datei(path, channel):
+    """R-Zacken und bereinigte RR-Reihe aus einer EDF-Datei — der gemeinsame Einstieg.
+
+    Stand bis zum 30.12.2026 als `views/ecg_hrv.py::compute_rr` in der Oberflächenschicht,
+    obwohl der Rumpf streamlit-frei ist; `views/ecg_hrv.py` hält jetzt nur noch den
+    zwischengespeicherten Mantel. Oberfläche, PDF, Excel und beide Reports nutzen diese
+    Funktion, der Benchmark dieselbe Bereinigung über :func:`build_rr_series`.
+
+    R-Peak-Erkennung via QRS-Band-Detektor (Pan-Tompkins, 5–15 Hz) mit
+    Fiducial-Refinement auf den echten R-Zacken-Scheitel. Präzisere R-Timing-
+    Bestimmung als eine Betragssignal-Schwelle → korrektes RMSSD/pNN50.
+    Danach die kanonische Artefakt-Bereinigung der RR-Reihe
+    (`analysis.ecg.rr_artefaktmaske` — dieselbe Kette wie Reports und Benchmark)."""
+    from core.loader import load_edf
+    import warnings; warnings.filterwarnings("ignore")
+    _raw = load_edf(path, preload=True)
+    _data, _ = _raw[:]
+    _idx = _raw.ch_names.index(channel)
+    fs = _raw.info["sfreq"]
+    sig = _data[_idx].copy().astype(np.float64)
+    sig -= sig.mean()
+
+    # Polaritäts-Flip + Nachverfeinerung über den gemeinsamen, getesteten Helfer (analysis/ecg.py
+    # — auch von views/rhythm_screening.py genutzt, damit beide Pfade konsistent bleiben).
+    # Hintergrund (User-Fund 2026-08-08, siehe [[project_edf_rhythm_screening]]): die interne
+    # argmax-Verfeinerung von detect_r_peaks() springt bei invertiertem Kanal (z. B. POL X1 in
+    # diesem Aufnahmesystem — systematische Konvention, kein Einzelfall) NICHT zufällig, sondern
+    # STRUKTURIERT neben die echte R-Zacke (auf Nebenpunkte wie T-Wellen-Anflanken) — sichtbar
+    # als mehrere parallele Bänder im Tachogramm/Poincaré statt einer glatten Verteilung.
+    sig, peaks, was_flipped = detect_r_peaks_polarity_safe(sig, fs)
+
+    # Anzeigesignal (0.5–40 Hz) — nur für Amplitude & Polarität der Peaks. Auf dem bereits
+    # korrekt orientierten `sig` berechnet, damit ▲/▼-Marker konsistent zur Polarität sind.
+    from scipy.signal import butter, filtfilt
+    nyq = fs / 2
+    b, a = butter(4, [0.5/nyq, min(40/nyq, 0.99)], btype="band")
+    sig_f = filtfilt(b, a, sig)
+
+    # Polarität & Amplitude der Peaks aus dem Anzeigesignal (für ▲/▼ und Referenz)
+    if len(peaks):
+        polarities  = np.sign(sig_f[peaks])
+        peak_amps   = np.abs(sig_f[peaks])
+        peak_ref    = float(np.median(peak_amps))
+    else:
+        polarities  = np.array([], dtype=float)
+        peak_ref    = 0.0
+    threshold = peak_ref  # informativer Referenzwert (median R-Amplitude) für UI
+
+    # Bereinigung über die kanonische Kette in analysis/ecg.py — EINE Quelle für
+    # Oberfläche, PDF, Export, Reports und Benchmark (Review R8, Punkt 1.12). Bis zum
+    # 30.12.2026 stand die vierstufige Logik hier als lokale Closure, während
+    # `analysis.ecg.build_rr_series` eine zweite, strengere Kette rechnete; an identischen
+    # R-Zacken wich der RMSSD dadurch um bis zu 13,7 ms ab.
+    rr = np.diff(peaks) / fs * 1000
+    mask1 = (rr > RR_MIN_MS) & (rr < RR_MAX_MS)
+    artefakt = rr_artefaktmaske(rr)
+    # `rr_ms_raw`/`removed_mask` beziehen sich auf die physiologisch plausiblen Intervalle:
+    # implausible sind keine „entfernten Artefakte", sondern gar keine Herzschläge.
+    final_mask = ~artefakt[mask1]
+
+    peaks_s1     = peaks[:-1][mask1]
+    rr_stage1    = rr[mask1]
+    rr_clean     = rr_stage1[final_mask]
+    peaks_clean  = peaks_s1[final_mask]
+    n_removed    = int((~final_mask).sum())
+
+    return {
+        "peaks": peaks, "peaks_valid": peaks_clean, "polarities": polarities,
+        "rr_ms": rr_clean, "rr_ms_raw": rr_stage1,
+        "times": peaks_clean / fs, "times_raw": peaks_s1 / fs,
+        "removed_mask": ~final_mask, "fs": fs,
+        "threshold_mv": threshold * 1000, "peak_ref_mv": peak_ref * 1000,
+        "n_peaks_total": len(peaks), "n_removed": n_removed, "was_flipped": was_flipped,
+        # Abdeckung: Abschnitte, in denen ÜBERHAUPT kein Schlag gefunden wurde. Das ist der
+        # gefährlichste Fehlerfall der ganzen HRV-Kette, weil das Ergebnis plausibel aussieht
+        # (siehe analysis/ecg.py::coverage_gaps).
+        "coverage_gaps": coverage_gaps(peaks, fs, len(sig) / fs),
+    }

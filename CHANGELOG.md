@@ -5,6 +5,58 @@ Format angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.0.0/).
 
 ## [Unreleased]
 
+### Behoben — zwei RR-Bereinigungsketten, jetzt eine (30.12.2026)
+
+Für dieselbe Aufnahme gab es zwei verschiedene Artefaktbereinigungen der RR-Reihe:
+`analysis/ecg.py::build_rr_series` (3-stufig, > 20 % vom gleitenden Median) nutzten der
+veröffentlichte MIT-BIH-Benchmark, die Spalte „artefaktkorrigiert" und die Hamilton-
+Vergleichsspalte des Excel-Reports sowie zwei Seiten; `views/ecg_hrv.py::compute_rr`
+(4-stufig, Hampel k=3 plus 25 % lokal) nutzten Oberfläche, PDF und Export.
+
+Gemessen an acht echten Aufnahmen mit **identischen** R-Zacken (Zackenreihen bitgleich
+geprüft, der Unterschied ist allein die Bereinigung): RMSSD-Abweichung bis 13,7 ms —
+`CA17732P` 10,0 gegen 23,7 ms, also mehr als das Doppelte, und das ist der Unterschied
+zwischen „deutlich reduziert" und „unauffällig". Ausschlussanteil 3,8 % gegen 23,1 %, bei
+`CA17735R` 1,1 % gegen 12,8 %.
+
+Kanonisch ist jetzt die Kette der Anwendung, als `analysis/ecg.py::rr_artefaktmaske`. Die
+Zahlen der Oberfläche ändern sich dadurch nicht: an 16 echten Aufnahmen gegengeprüft, die
+bereinigten RR-Reihen sind vor und nach dem Umbau **bitgenau identisch**.
+
+Zwei Kriterien der alten Kette sind dabei nicht übernommen worden:
+
+* **> 20 % vom gleitenden Median** — bei absoluter Arrhythmie weicht per Definition jeder
+  Schlag stark vom Nachbarn ab, das Kriterium verwarf dort systematisch echte Schläge
+  (bekannt aus dem Cross-Report-Abgleich vom 09.08.2026, SDNN +6,6 %).
+* **Dropout ab 3 gleichen Werten in Folge** — das traf die **Quantisierung**, nicht den
+  Dropout. Bei 200 Hz beträgt das RR-Raster 5 ms; `CA17732P` hat dadurch nur 71 verschiedene
+  RR-Werte auf 1491 Intervallen und 25,2 % gleiche Nachbarn. 295 Intervalle galten als
+  „Dropout", alle zwischen 740 und 850 ms, also rund um den RR-Median von 805 ms. Betroffen
+  waren damit die **regelmäßigen** Aufnahmen, während Vorhofflimmern mit 111 verschiedenen
+  Werten unberührt blieb — das Kriterium wirkte genau verkehrt herum. Die Schwelle liegt
+  jetzt bei 12: In 16 echten Aufnahmen erreichen die Läufe höchstens 8, meist 5, ein echter
+  Dropout ergibt Läufe von Dutzenden (synthetisch 40).
+
+Zugleich zeigt die Abhängigkeit nicht mehr falsch herum: Der streamlit-freie Rumpf von
+`compute_rr` liegt als `analysis/ecg.py::rr_aus_datei` in der Analyseschicht, `views` hält
+nur noch den zwischengespeicherten Mantel. Zwei geduldete Schichtverstöße in
+`tools/check_layering.py` sind damit gestrichen (7 → 5).
+
+**Der MIT-BIH-Benchmark ist neu gerechnet** (`docs/BENCHMARK_HRV.md`,
+`benchmarks/results/hrv_alle44.csv`, alle 44 Aufnahmen) und fällt **besser** aus als zuvor:
+der Median des Betrags der Abweichung zwischen annotierten und detektierten Schlägen sinkt in
+der arrhythmischen Gruppe von 5,75 auf 0,85 ms (SDNN) und von 5,95 auf 1,05 ms (RMSSD),
+Aufnahmen mit über 10 ms RMSSD-Abweichung von 10 auf 2. Erklärbar: Das alte 20-%-Kriterium
+verwarf in annotierter und detektierter Reihe unterschiedliche Intervalle — ein Teil dessen,
+was als Detektionsfehler erschien, war der Ausreißerfilter selbst.
+
+Beim Gegenlesen fiel zusätzlich auf, dass das dokumentierte Lehrbeispiel Aufnahme 121
+(ΔRMSSD +73,1 ms) sich **nicht reproduzieren** lässt — weder mit der alten Kette (+0,7 ms)
+noch mit der neuen (+0,5 ms), während die übrigen vier Ausreißer der alten Tabelle exakt
+reproduzieren. Die Zahl stammt aus einem älteren Codestand. Die Aussage dahinter bleibt
+richtig und wird jetzt von Aufnahme 108 getragen (sinusnah, 1,4 % nicht-normale Schläge,
+ΔRMSSD +9,4 ms); die Korrektur steht im Benchmark-Protokoll.
+
 ### Behoben — Reports mittelten Spannungen statt Leistungsspektren (29.12.2026)
 
 Die Spektrum-Seite mittelt die **Leistungsspektren** von O1 und O2 und begründet das im Code

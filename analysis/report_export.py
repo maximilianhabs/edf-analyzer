@@ -643,7 +643,7 @@ def _add_validated(sections, edf, edf_path, has_ecg, em):
                          f"kein Vergleich möglich: {_why}"])
         # DFA: eigen (nicht überlappend, nur α1) vs Standard-DFA (überlappend, α1+α2)
         try:
-            from views.ecg_hrv import compute_rr as _crr
+            from analysis.ecg import rr_aus_datei as _crr
             from analysis.ecg import dfa_alpha12
             _rrm = _crr(edf_path, edf["ecg_channels"][0])["rr_ms"]
             a12 = dfa_alpha12(_rrm)
@@ -659,7 +659,7 @@ def _add_validated(sections, edf, edf_path, has_ecg, em):
             pass
         # HRV-Spektrum: Welch vs Lomb-Scargle
         try:
-            from views.ecg_hrv import compute_rr
+            from analysis.ecg import rr_aus_datei as compute_rr
             from analysis.hrv_freq import compute_frequency_domain
             from analysis.hrv_lombscargle import lombscargle_hrv
             rr = compute_rr(edf_path, edf["ecg_channels"][0])

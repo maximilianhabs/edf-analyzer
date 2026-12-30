@@ -50,107 +50,16 @@ def _select_stablest_window(r_times: np.ndarray, rr_ms: np.ndarray,
 
 @st.cache_data(show_spinner="Berechne R-Peaks…", ttl=CACHE_TTL_S, max_entries=CACHE_MAX)
 def compute_rr(path, channel):
-    """R-Peak-Erkennung via QRS-Band-Detektor (Pan-Tompkins, 5–15 Hz) mit
-    Fiducial-Refinement auf den echten R-Zacken-Scheitel. Präzisere R-Timing-
-    Bestimmung als eine Betragssignal-Schwelle → korrektes RMSSD/pNN50.
-    Danach 4-stufige robuste Artefakt-Bereinigung der RR-Reihe."""
-    from core.loader import load_edf
-    from analysis.ecg import detect_r_peaks_polarity_safe, coverage_gaps
-    import warnings; warnings.filterwarnings("ignore")
-    _raw = load_edf(path, preload=True)
-    _data, _ = _raw[:]
-    _idx = _raw.ch_names.index(channel)
-    fs = _raw.info["sfreq"]
-    sig = _data[_idx].copy().astype(np.float64)
-    sig -= sig.mean()
+    """Zwischengespeicherter Mantel um :func:`analysis.ecg.rr_aus_datei`.
 
-    # Polaritäts-Flip + Nachverfeinerung über den gemeinsamen, getesteten Helfer (analysis/ecg.py
-    # — auch von views/rhythm_screening.py genutzt, damit beide Pfade konsistent bleiben).
-    # Hintergrund (User-Fund 2026-08-08, siehe [[project_edf_rhythm_screening]]): die interne
-    # argmax-Verfeinerung von detect_r_peaks() springt bei invertiertem Kanal (z. B. POL X1 in
-    # diesem Aufnahmesystem — systematische Konvention, kein Einzelfall) NICHT zufällig, sondern
-    # STRUKTURIERT neben die echte R-Zacke (auf Nebenpunkte wie T-Wellen-Anflanken) — sichtbar
-    # als mehrere parallele Bänder im Tachogramm/Poincaré statt einer glatten Verteilung.
-    sig, peaks, was_flipped = detect_r_peaks_polarity_safe(sig, fs)
-
-    # Anzeigesignal (0.5–40 Hz) — nur für Amplitude & Polarität der Peaks. Auf dem bereits
-    # korrekt orientierten `sig` berechnet, damit ▲/▼-Marker konsistent zur Polarität sind.
-    from scipy.signal import butter, filtfilt
-    nyq = fs / 2
-    b, a = butter(4, [0.5/nyq, min(40/nyq, 0.99)], btype="band")
-    sig_f = filtfilt(b, a, sig)
-
-    # Polarität & Amplitude der Peaks aus dem Anzeigesignal (für ▲/▼ und Referenz)
-    if len(peaks):
-        polarities  = np.sign(sig_f[peaks])
-        peak_amps   = np.abs(sig_f[peaks])
-        peak_ref    = float(np.median(peak_amps))
-    else:
-        polarities  = np.array([], dtype=float)
-        peak_ref    = 0.0
-    threshold = peak_ref  # informativer Referenzwert (median R-Amplitude) für UI
-
-    rr = np.diff(peaks) / fs * 1000
-    mask1 = (rr > 300) & (rr < 2000)
-
-    def hampel(rr_arr, half_win=5, k=3.0):
-        n = len(rr_arr)
-        outlier = np.zeros(n, dtype=bool)
-        for i in range(n):
-            lo = max(0, i - half_win)
-            hi = min(n, i + half_win + 1)
-            window = rr_arr[lo:hi]
-            med = np.median(window)
-            mad = np.median(np.abs(window - med))
-            sigma = 1.4826 * mad
-            if sigma > 0 and abs(rr_arr[i] - med) > k * sigma:
-                outlier[i] = True
-        return ~outlier
-
-    def local_pct_filter(rr_arr, half_win=6, max_dev=0.25):
-        """Entfernt RR-Intervalle, die >25% vom lokalen gleitenden Median abweichen."""
-        n = len(rr_arr)
-        mask = np.ones(n, dtype=bool)
-        for i in range(n):
-            lo = max(0, i - half_win)
-            hi = min(n, i + half_win + 1)
-            neighbors = np.concatenate([rr_arr[lo:i], rr_arr[i+1:hi]])
-            if len(neighbors) < 3:
-                continue
-            local_med = np.median(neighbors)
-            if local_med > 0 and abs(rr_arr[i] - local_med) / local_med > max_dev:
-                mask[i] = False
-        return mask
-
-    rr_stage1 = rr[mask1]
-    mask2_local = hampel(rr_stage1, half_win=5, k=3.0)
-
-    if len(rr_stage1) > 10:
-        global_median = np.median(rr_stage1[mask2_local] if mask2_local.any() else rr_stage1)
-        mask3 = (rr_stage1 > global_median * 0.5) & (rr_stage1 < global_median * 1.8)
-    else:
-        mask3 = np.ones(len(rr_stage1), dtype=bool)
-
-    mask4_local = local_pct_filter(rr_stage1, half_win=6, max_dev=0.25)
-    final_mask = mask2_local & mask3 & mask4_local
-
-    peaks_s1     = peaks[:-1][mask1]
-    rr_clean     = rr_stage1[final_mask]
-    peaks_clean  = peaks_s1[final_mask]
-    n_removed    = int((~final_mask).sum())
-
-    return {
-        "peaks": peaks, "peaks_valid": peaks_clean, "polarities": polarities,
-        "rr_ms": rr_clean, "rr_ms_raw": rr_stage1,
-        "times": peaks_clean / fs, "times_raw": peaks_s1 / fs,
-        "removed_mask": ~final_mask, "fs": fs,
-        "threshold_mv": threshold * 1000, "peak_ref_mv": peak_ref * 1000,
-        "n_peaks_total": len(peaks), "n_removed": n_removed, "was_flipped": was_flipped,
-        # Abdeckung: Abschnitte, in denen ÜBERHAUPT kein Schlag gefunden wurde. Das ist der
-        # gefährlichste Fehlerfall der ganzen HRV-Kette, weil das Ergebnis plausibel aussieht
-        # (siehe analysis/ecg.py::coverage_gaps).
-        "coverage_gaps": coverage_gaps(peaks, fs, len(sig) / fs),
-    }
+    Die Rechnung selbst steht seit dem 30.12.2026 in `analysis/` (Review R8, Punkt 1.12):
+    sie war immer schon streamlit-frei, nur dieser Dekorator nicht — und weil sie hier lag,
+    mussten `analysis/glory_report.py` und `analysis/report_export.py` aus `views/`
+    importieren, die Abhängigkeit zeigte also falsch herum. Hier bleibt nur das Caching,
+    das Infrastruktur der Oberfläche ist.
+    """
+    from analysis.ecg import rr_aus_datei
+    return rr_aus_datei(path, channel)
 
 
 def _hex_to_rgba(hex_color: str, alpha: float) -> str:

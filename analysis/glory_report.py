@@ -310,7 +310,7 @@ def _collect(edf, edf_path, age=None, is_pediatric=False):
             d["ap"] = None
 
     # EKG — nutzt DENSELBEN Pfad wie der Standard-Report und die EKG&HRV-Live-Seite/das
-    # HRV-PDF (views/ecg_hrv.py::compute_rr, Peak-Erkennung + 4-stufige Hampel-Artefakt-
+    # HRV-PDF (analysis/ecg.py::rr_aus_datei, Peak-Erkennung + kanonische Artefakt-
     # bereinigung), STATT eines eigenen, unabhängigen detect_r_peaks_polarity_safe()+
     # build_rr_series()-Pfads. Cross-Report-Konsistenzcheck (2026-08-09, siehe
     # [[project_edf_report_audit]]) fand hier eine ECHTE Divergenz: an der AFib-Ground-
@@ -322,7 +322,7 @@ def _collect(edf, edf_path, age=None, is_pediatric=False):
     if edf.get("ecg_channels"):
         ch = edf["ecg_channels"][0]
         if ch in edf.get("ch_idx", {}):
-            from views.ecg_hrv import compute_rr
+            from analysis.ecg import rr_aus_datei as compute_rr
             from analysis.ecg import compute_hrv_time_domain
             from analysis.hrv_freq import compute_frequency_domain
             rr_data = compute_rr(edf_path, ch)
