@@ -5,6 +5,46 @@ Format angelehnt an [Keep a Changelog](https://keepachangelog.com/de/1.0.0/).
 
 ## [Unreleased]
 
+### Behoben — Reports mittelten Spannungen statt Leistungsspektren (29.12.2026)
+
+Die Spektrum-Seite mittelt die **Leistungsspektren** von O1 und O2 und begründet das im Code
+ausdrücklich damit, dass sich gegenphasige Anteile sonst auslöschen. Die Reports mittelten
+trotzdem die **Spannungen**: `analysis/glory_report.py` setzte `d["post"] = (o1 + o2) / 2`,
+`analysis/report_export.py` und die Report-Seite ebenso, und darauf lief jeder quantitative
+Wert. Der Report widersprach damit der Begründung, die das Projekt selbst dokumentiert.
+
+Gemessen mit zwei 10-Hz-Signalen à 20 µV, Alpha-Bandleistung Oberfläche gegen Report:
+0° → 200/200 µV², 45° → 200/170,7, 90° → 200/100, 135° → 200/29,3, **180° → 200/0**. Falsch
+war allein der Report; angeglichen wurde deshalb der Report, nicht „vereinheitlicht".
+
+Betroffen waren nicht nur die Bandleistungen: relative Bandanteile, Delta/Alpha und die
+übrigen Verhältnisse, SEF95 und Medianfrequenz, der aperiodische Exponent, der
+Alpha-Schwerpunkt, der Verlauf über die 60-s-Abschnitte und — seit demselben Tag — das
+Gütemaß des Alpha-Peaks, das die epochenweise Streuung auf derselben Spur rechnete.
+
+Der Fix trennt zwei Wege, statt das Spannungsmittel abzuschaffen:
+
+* **Zeitsignal** (`d["post"]`): Rohkurve, Fensterwahl und die nichtlinearen Zeitbereichsmaße
+  (Sample-/Permutationsentropie, LZC) brauchen eine Spur. Dort ist das Spannungsmittel richtig.
+* **Spektrale Kennwerte**: laufen über die neue `analysis.spectral.psd_mittel` bzw. über
+  `views.report._compute_bandpower`, das jetzt eine Kanalliste annimmt und die PSDs mittelt.
+  Umgestellt sind `glory_report._collect`, `report_export._eeg_metrics`, die Report-Seite,
+  `eeg_course.representative_course`, `spectral._epochen_gipfel` (Gütemaß) und
+  `glory_report._best_alpha_window`. Letzteres bewertet den relativen Alphaanteil, suchte also
+  auf einem phasenausgelöschten Mittel systematisch an den alphastarken Fenstern vorbei.
+
+Die Spektrogramm-Heatmaps der Konsensus-Ansicht bleiben zeitgemittelt: sie zeigen den
+Verlauf einer Spur, zwei Heatmaps je Seite wären schlechter lesbar, die Bildunterschrift legt
+es offen, und aus ihnen wird kein Kennwert abgeleitet — alle Zahlen stammen aus `_fft_figure`.
+
+**Nachkontrolle an den acht vom Nutzer gegengelesenen Aufnahmen** (die Güteeinstufung des
+Alpha-Peaks durfte sich nicht ins Gegenteil drehen): keine einzige Einstufung kippt. Im besten
+Alpha-Fenster bleiben alle acht gleich, die Streuung ändert sich um höchstens 0,23 Hz
+(`CA1772PJ` 1,24 → 1,01). Über die ganze Aufnahme gerechnet ändert sich genau ein Fall, und
+zwar **zugunsten des Nutzerurteils**: `CA1772PJ` — von ihm als „ja, Peak ~10 Hz" beurteilt —
+hatte im Spannungsmittel überhaupt keinen Gipfel mehr („kein") und liefert jetzt 10,00 Hz mit
+mäßiger Güte. Die Phasenauslöschung hatte dort den Gipfel getilgt, den der Nutzer sieht.
+
 ### Behoben — der Alpha-Peak bestätigte nur seine eigene Vorauswahl (29.12.2026)
 
 `_peak_freq()` war ein `argmax` innerhalb der Bandmaske. Ein argmax liefert immer einen Wert,

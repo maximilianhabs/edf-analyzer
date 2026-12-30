@@ -110,15 +110,22 @@ def _best_alpha_window(post, sf, dur, segments, win=60.0):
     Alpha-Power posterior). Das entspricht der klinischen Definition des posterioren
     Grundrhythmus (entspannte Wachheit, Augen zu) — statt blind über die ganze Aufnahme zu
     mitteln, wo Augen-auf-/Wachheitswechsel den Peak verwaschen. Gibt den PSD-Segment-Ausschnitt
-    zurück (bereits gewählt), plus Startzeit."""
-    from analysis.spectral import _compute_psd, _band_power
+    zurück (bereits gewählt), plus Startzeit.
+
+    `post` darf eine Liste der Einzelkanäle sein — dann wird über die Spektren gemittelt. Das
+    ist hier kein Schönheitsfehler: die Bewertung ist der relative Alphaanteil, und auf einem
+    Spannungsmittel mit gegenphasigem O1/O2 sucht sie systematisch an den alphastarken
+    Fenstern vorbei (Review R8, Punkt 1.10)."""
+    from analysis.spectral import _band_power, psd_mittel
+    kanaele = [k for k in (post if isinstance(post, (list, tuple)) else [post]) if k is not None]
     win = min(win, dur)
     gaps = _clean_gaps(dur, segments, min(20.0, win))
     best_t, best_score = None, -1.0
     for lo, hi in gaps:
         t = lo
         while t + win <= hi + 1e-6:
-            f, p = _compute_psd(post[int(t * sf):int((t + win) * sf)], sf, amp_thresh_uv=9999.0)
+            f, p = psd_mittel([k[int(t * sf):int((t + win) * sf)] for k in kanaele], sf,
+                              amp_thresh_uv=9999.0)
             if f is not None:
                 a = _band_power(f, p, 8, 13)
                 score = a / ((sum(_band_power(f, p, lo2, hi2) for _, lo2, hi2, _ in BANDS)) or 1e-9)
@@ -171,7 +178,7 @@ def _quiet_window(edf, dur, segments, win=10.0):
 
 def _collect(edf, edf_path, age=None, is_pediatric=False):
     """Alle Daten für die Panels einmal einsammeln."""
-    from analysis.spectral import _compute_psd, _band_power, alpha_peak
+    from analysis.spectral import _compute_psd, _band_power, alpha_peak, psd_mittel
     d = {"sf": edf["sfreq"], "dur": edf["duration_s"], "em": edf.get("eeg_map", {})}
     sf, dur, em = d["sf"], d["dur"], d["em"]
 
@@ -194,22 +201,33 @@ def _collect(edf, edf_path, age=None, is_pediatric=False):
     def sig(ch):
         return _hp(edf["data"][em[ch]] * 1e6, sf) if ch in em else None
     o1, o2, f3, f4 = sig("O1"), sig("O2"), sig("F3"), sig("F4")
+    # ZWEI Wege, bewusst getrennt (Review R8, Punkt 1.10):
+    #   * `d["post"]`/`d["ant"]` = gemitteltes ZEITsignal — für Rohkurve, Fensterwahl und
+    #     die nichtlinearen Zeitbereichsmaße. Dort ist ein Spannungsmittel richtig.
+    #   * `d["post_kanaele"]`/`d["ant_kanaele"]` = die Einzelkanäle — für alles Spektrale.
+    # Bis 29.12.2026 lief auch das Spektrum über das Spannungsmittel. Gegenphasige Anteile
+    # von O1/O2 löschten sich dabei aus: 2 × 10 Hz à 20 µV ergaben bei 180° Versatz eine
+    # Alpha-Bandleistung von 0 statt 200 µV² — die App-Seite rechnete längst richtig
+    # (`views/eeg_spectrum.py::_fft_figure`) und begründete es im Kommentar, der Report nicht.
     d["post"] = (o1 + o2) / 2 if o1 is not None and o2 is not None else (o1 if o1 is not None else o2)
     d["ant"] = (f3 + f4) / 2 if f3 is not None and f4 is not None else (f3 if f3 is not None else f4)
+    d["post_kanaele"] = [s for s in (o1, o2) if s is not None]
+    d["ant_kanaele"] = [s for s in (f3, f4) if s is not None]
     d["o1"], d["o2"], d["f3"], d["f4"] = o1, o2, f3, f4
 
     if d["post"] is not None:
         # WICHTIG: Spektrum NICHT auf einem blinden Mitte-5-min-Fenster rechnen. Stattdessen
         # das saubere Fenster mit dem klarsten Alpha-Grundrhythmus wählen (klinische Definition:
         # posteriorer Grundrhythmus bei Augen-zu-Ruhe); Fallback = artefaktbereinigte Gesamtaufnahme.
-        _bt, _wl = _best_alpha_window(d["post"], sf, dur, d["segments"])
+        _bt, _wl = _best_alpha_window(d["post_kanaele"], sf, dur, d["segments"])
         if _bt is not None:
             cl = lambda s: s[int(_bt * sf):int((_bt + _wl) * sf)]
         else:
             cl = lambda s: _clean_concat(s, sf, d["segments"])
         d["spec_window"] = (_bt, _wl)
-        seg = cl(d["post"])
-        f, p = _compute_psd(seg, sf, amp_thresh_uv=9999.0)
+        seg = cl(d["post"])                       # Zeitsignal: nur für die Zeitbereichsmaße
+        seg_kanaele = [cl(s) for s in d["post_kanaele"]]
+        f, p = psd_mittel(seg_kanaele, sf, amp_thresh_uv=9999.0)
         d["psd_f"], d["psd_p"] = f, p
         if f is not None:
             bp = {n: _band_power(f, p, lo, hi) for n, lo, hi, _ in BANDS}
@@ -219,7 +237,7 @@ def _collect(edf, edf_path, age=None, is_pediatric=False):
             # Spur, aus der er stammt. `alpha_peak()` siebt hochfrequent gestörte und
             # verlangsamte Aufnahmen aus und bewertet den Rest über die Streuung der
             # epochenweisen Lage (Gegenlesen durch den Nutzer 29.12.2026).
-            d["alpha"] = alpha_peak(f, p, sig=d.get("post"), fs=sf)
+            d["alpha"] = alpha_peak(f, p, sig=d["post_kanaele"], fs=sf)
             d["alpha_peak"] = (d["alpha"]["hz"]
                                if d["alpha"]["guete"] in ("gut", "maessig", "unsicher")
                                else float("nan"))
@@ -227,7 +245,7 @@ def _collect(edf, edf_path, age=None, is_pediatric=False):
             # Zweites Auswertungsziel: Verlauf über alle sauberen 60-s-Abschnitte (Review R7)
             try:
                 from analysis.eeg_course import representative_course
-                d["verlauf"] = representative_course(d["post"], sf, d["segments"])
+                d["verlauf"] = representative_course(d["post_kanaele"], sf, d["segments"])
             except Exception:
                 logging.getLogger(__name__).warning("Verlauf nicht berechenbar", exc_info=True)
         # A/P-Gradient — nutzt DENSELBEN "ganzer Kopf"-Geometrie-Mittel-PAR wie der Standard-
@@ -238,7 +256,7 @@ def _collect(edf, edf_path, age=None, is_pediatric=False):
         # unterschiedliche Dinge (2-Kanal-Verhältnis vs. kopfweites geometrisches Mittel über
         # alle posterioren/anterioren Elektroden) — an der Normal-Datei 24,9 vs. 27,6.
         if d["ant"] is not None:
-            fa, pa = _compute_psd(cl(d["ant"]), sf, amp_thresh_uv=9999.0)
+            fa, pa = psd_mittel([cl(s) for s in d["ant_kanaele"]], sf, amp_thresh_uv=9999.0)
             if fa is not None and f is not None:
                 d["rel_ant"] = {n: _band_power(fa, pa, lo, hi) for n, lo, hi, _ in BANDS}
         try:
@@ -273,7 +291,17 @@ def _collect(edf, edf_path, age=None, is_pediatric=False):
             if f is None:
                 raise _KeinSauberesEEG
             from analysis.aperiodic import welch_psd, fit_aperiodic
-            fw, pw = welch_psd(seg, sf, fmax=45.0)
+            # Auch hier kanalweise Spektren mitteln, nicht das Spannungsmittel verwenden:
+            # der aperiodische Exponent ist ein Spektralmaß wie die Bandleistungen.
+            _pws, _fw = [], None
+            for _s in seg_kanaele:
+                _f1, _p1 = welch_psd(_s, sf, fmax=45.0)
+                if _f1 is not None:
+                    _fw = _f1
+                    _pws.append(_p1)
+            if _fw is None:
+                raise _KeinSauberesEEG
+            fw, pw = _fw, np.mean(_pws, axis=0)
             d["ap"] = fit_aperiodic(fw, pw, 1, 40)
         except _KeinSauberesEEG:
             pass

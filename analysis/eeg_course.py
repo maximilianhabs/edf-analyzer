@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from analysis.spectral import _band_power, _compute_psd, _peak_freq_cog
+from analysis.spectral import _band_power, _peak_freq_cog, psd_mittel
 
 #: (Name, untere Grenze, obere Grenze) — identisch mit den Report-Bändern.
 BAENDER = (("Delta", 1.0, 4.0), ("Theta", 4.0, 8.0), ("Alpha", 8.0, 13.0), ("Beta", 13.0, 30.0))
@@ -32,6 +32,8 @@ def _sauber(t0: float, t1: float, segments) -> bool:
 def representative_course(sig, fs: float, segments=None, win_s: float = 60.0) -> dict:
     """Kennwerte je sauberem 60-s-Abschnitt und ihre Zusammenfassung.
 
+    `sig`: posteriores Signal oder — bevorzugt — die Liste der Einzelkanäle.
+
     Rückgabe:
         n_abschnitte   — Zahl der 60-s-Abschnitte der Aufnahme
         n_sauber       — davon ohne Überschneidung mit einem Artefaktsegment und auswertbar
@@ -39,15 +41,20 @@ def representative_course(sig, fs: float, segments=None, win_s: float = 60.0) ->
         zusammenfassung — je Kennwert: median, q25, q75, min, max
                           (leer, wenn weniger als MIN_ABSCHNITTE saubere Abschnitte)
     """
-    if sig is None or fs <= 0:
-        return {"n_abschnitte": 0, "n_sauber": 0, "abschnitte": [], "zusammenfassung": {}}
-    n_win = int(len(sig) / fs // win_s)
+    leer = {"n_abschnitte": 0, "n_sauber": 0, "abschnitte": [], "zusammenfassung": {}}
+    # `sig` darf eine Liste von Kanalsignalen sein (O1, O2). Dann werden je Abschnitt die
+    # Spektren der Kanäle gemittelt, nicht deren Spannungen — sonst löschen sich gegenphasige
+    # Anteile aus (Review R8, Punkt 1.10).
+    kanaele = [k for k in (sig if isinstance(sig, (list, tuple)) else [sig]) if k is not None]
+    if not kanaele or fs <= 0:
+        return leer
+    n_win = int(min(len(k) for k in kanaele) / fs // win_s)
     abschnitte = []
     for k in range(n_win):
         t0, t1 = k * win_s, (k + 1) * win_s
         if not _sauber(t0, t1, segments):
             continue
-        f, p = _compute_psd(sig[int(t0 * fs):int(t1 * fs)], fs)
+        f, p = psd_mittel([k[int(t0 * fs):int(t1 * fs)] for k in kanaele], fs)
         if f is None:
             continue
         bp = {n: _band_power(f, p, lo, hi) for n, lo, hi in BAENDER}

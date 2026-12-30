@@ -832,6 +832,13 @@ def render():
             "Posterior = okzipitaler Alpha-Grundrhythmus · Anterior = frontales Beta/Delta."
         )
 
+        # Spannungsmittel — hier bewusst und nur für die Spektrogramm-HEATMAPS darunter.
+        # Geprüft am 29.12.2026 (Review R8, Punkt 1.10): für die quantitativen Werte ist das
+        # falsch (gegenphasige O1/O2-Anteile löschen sich aus), weshalb `_fft_figure` weiter
+        # unten Kanallisten bekommt und die PSDs mittelt. Die Heatmap zeigt dagegen den
+        # zeitlichen VERLAUF einer Spur; zwei übereinanderliegende Heatmaps je Seite wären
+        # schlechter lesbar, und die Bildunterschrift legt das Verfahren offen. Aus der
+        # Heatmap wird kein Kennwert abgeleitet — alle Zahlen stammen aus `_fft_figure`.
         sig_post = (_get("O1") + _get("O2")) / 2
         sig_ant  = (_get("F3") + _get("F4")) / 2
 
@@ -888,7 +895,7 @@ def render():
         st.caption(
             "FFT, Bandpower und Peaks aus **gemittelten Spektren** der Einzelkanäle "
             "(O1&O2 bzw. F3&F4) — vermeidet Phasenauslöschung. Die Spektrogramm-Heatmaps "
-            "oben sind zur Darstellung zeitgemittelt." + _band_note
+            "oben sind zur Darstellung zeitgemittelt; aus ihnen wird kein Kennwert abgeleitet." + _band_note
         )
 
         # Bandpower + A/P-Gradient

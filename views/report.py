@@ -50,14 +50,28 @@ def _alpha_peak(freqs, psd, lo=8.0, hi=13.0):
 
 
 def _compute_bandpower(sig, fs, t_start=0, t_end=None):
-    """Berechnet Bandpower-Dict für ein EEG-Signal."""
-    i0 = int(t_start * fs)
-    i1 = int(t_end * fs) if t_end else len(sig)
-    seg = sig[i0:i1]
-    if len(seg) < 256:
+    """Berechnet Bandpower-Dict für ein EEG-Signal.
+
+    `sig` darf ein einzelnes Signal oder eine **Liste von Kanalsignalen** (z. B. O1 und O2)
+    sein. Bei mehreren Kanälen werden die Leistungsspektren gemittelt, nicht die Zeitsignale:
+    sonst löschen sich gegenphasige Anteile aus — bei 180° Versatz wird aus 200 µV²
+    Alpha-Bandleistung glatt 0 (gemessen 29.12.2026, Review R8 Punkt 1.10).
+    """
+    kanaele = [k for k in (sig if isinstance(sig, (list, tuple)) else [sig]) if k is not None]
+    if not kanaele:
         return None, None, None, float("nan")
-    nperseg = min(int(fs * 4), len(seg) // 2, 1024)
-    freqs, psd = welch(seg, fs=fs, nperseg=nperseg, noverlap=nperseg // 2, scaling="density")
+    i0 = int(t_start * fs)
+    i1 = int(t_end * fs) if t_end else min(len(k) for k in kanaele)
+    segmente = [k[i0:i1] for k in kanaele]
+    if min(len(s) for s in segmente) < 256:
+        return None, None, None, float("nan")
+    nperseg = min(int(fs * 4), min(len(s) for s in segmente) // 2, 1024)
+    psds, freqs = [], None
+    for seg in segmente:
+        freqs, _psd = welch(seg, fs=fs, nperseg=nperseg, noverlap=nperseg // 2,
+                            scaling="density")
+        psds.append(_psd)
+    psd = np.mean(psds, axis=0)
     mask = (freqs >= 1.0) & (freqs <= 30.0)
     freqs, psd = freqs[mask], psd[mask]
     bp = {
@@ -294,8 +308,12 @@ def render():
             sig_o1, sig_o2 = _get("O1"), _get("O2")
             sig_f3, sig_f4 = _get("F3"), _get("F4")
 
-            sig_post = (sig_o1 + sig_o2) / 2 if sig_o1 is not None and sig_o2 is not None else (sig_o1 or sig_o2)
-            sig_ant  = (sig_f3 + sig_f4) / 2 if sig_f3 is not None and sig_f4 is not None else (sig_f3 or sig_f4)
+            # Einzelkanäle, nicht das Spannungsmittel: `_compute_bandpower` mittelt die
+            # Spektren (Review R8, Punkt 1.10 — Phasenauslöschung bei O1/O2).
+            sig_post = [s for s in (sig_o1, sig_o2) if s is not None] or None
+            sig_ant = [s for s in (sig_f3, sig_f4) if s is not None] or None
+            # Zeitsignal getrennt: die nichtlinearen Maße (SampEn, LZC) brauchen eine Spur.
+            sig_post_mittel = np.mean(sig_post, axis=0) if sig_post else None
 
             if sig_post is None:
                 st.info(tr("report.no_posterior"))
@@ -388,7 +406,7 @@ def render():
                             _exp20 = _rap20["exponent"] if _rap20 else float("nan")
                             _r2_20 = _rap20["r2"] if _rap20 else float("nan")
                             _flat_a = band_power_defs(freqs_p, psd_p, 8, 13, res=_rap20)["flattened"]
-                            _seg = sig_post[int(t_start * sfreq):int(t_end * sfreq)]
+                            _seg = sig_post_mittel[int(t_start * sfreq):int(t_end * sfreq)]
                             from core.shared import sampen_cached, lzc_cached
                             _sampen = sampen_cached(_seg, max_n=4000) if len(_seg) >= 100 else float("nan")
                             _lzc = lzc_cached(_seg, sfreq) if len(_seg) >= int(5 * sfreq) else {"shuffle": float("nan"), "phase": float("nan")}

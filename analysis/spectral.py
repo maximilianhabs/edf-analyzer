@@ -104,7 +104,9 @@ def alpha_peak(freqs, psd, sig=None, fs=None, lo=8.0, hi=13.0) -> dict:
 
     Bleibt ein Gipfel übrig, wird er **gemeldet und bewertet**, nicht verworfen. Das Gütemaß
     ist die Streuung der epochenweisen Gipfelfrequenz, sofern `sig`/`fs` vorliegen — die vom
-    Nutzer gewünschte „Standardabweichung". Sie bildet sein Urteil ab: die beiden Aufnahmen,
+    Nutzer gewünschte „Standardabweichung". `sig` sollte die **Einzelkanäle als Liste** sein
+    (O1 und O2), nicht deren Spannungsmittel: sonst erbt das Gütemaß die Phasenauslöschung
+    aus Review-Punkt 1.10. Sie bildet sein Urteil ab: die beiden Aufnahmen,
     die er „lehrbuchartig" bzw. „verlässlich" nannte, liegen bei 0,39 und 0,42 Hz; die, die er
     „schwer darstellbar" nannte, bei 1,10 bis 1,28 Hz.
 
@@ -163,21 +165,61 @@ def alpha_peak(freqs, psd, sig=None, fs=None, lo=8.0, hi=13.0) -> dict:
     return aus
 
 
+def psd_mittel(signale, fs, **kw):
+    """PSD mehrerer Kanäle mitteln — **nicht** deren Zeitsignale.
+
+    Der Unterschied ist kein Feinschliff, sondern entscheidet über die Zahl. Mittelt man
+    erst die Spannungen, löschen sich gegenphasige Anteile aus: zwei 10-Hz-Signale mit je
+    20 µV ergeben bei 180° Phasenversatz eine Alpha-Bandleistung von **0 statt 200 µV²**
+    (gemessen 29.12.2026, Review R8 Punkt 1.10). Mittelt man die Leistungsspektren, bleibt
+    sie bei 200 µV², unabhängig vom Phasenversatz — und genau das ist gemeint, wenn von der
+    „posterioren Alpha-Leistung aus O1 und O2" die Rede ist.
+
+    `signale` darf ein einzelnes Signal oder eine Liste von Kanalsignalen sein; `None`
+    -Einträge entfallen. Rückgabe wie `_compute_psd`: `(freqs, psd)` oder `(None, None)`.
+    """
+    if signale is None:
+        return None, None
+    if not isinstance(signale, (list, tuple)):
+        signale = [signale]
+    psds, freqs = [], None
+    for s in signale:
+        if s is None:
+            continue
+        f, p = _compute_psd(s, fs, **kw)
+        if f is None:
+            continue
+        freqs = f
+        psds.append(p)
+    if not psds:
+        return None, None
+    return freqs, np.mean(psds, axis=0)
+
+
 def _epochen_gipfel(sig, fs, lo=8.0, hi=13.0, laenge=4.0, schritt=2.0, amp_grenze=150.0):
     """Gipfelfrequenz je 4-s-Epoche — Grundlage des Gütemaßes.
 
     Epochen über `amp_grenze` µV bleiben draußen, und es zählen nur Epochen mit einem echten
     lokalen Maximum: eine Epoche ohne Gipfel soll die Streuung nicht auffüllen.
+
+    `sig` darf eine Liste von Kanalsignalen sein (z. B. O1 und O2). Dann wird je Epoche über
+    die **Spektren** der Kanäle gemittelt, nicht über deren Spannungen — siehe `psd_mittel`.
+    Eine Epoche fällt heraus, sobald sie in einem der Kanäle zu amplitudenstark ist.
     """
+    kanaele = list(sig) if isinstance(sig, (list, tuple)) else [sig]
+    kanaele = [k for k in kanaele if k is not None]
+    if not kanaele:
+        return np.asarray([], dtype=float)
     n = int(laenge * fs)
+    laenge_min = min(len(k) for k in kanaele)
     lagen = []
-    for start in range(0, max(1, len(sig) - n), max(1, int(schritt * fs))):
-        fenster = sig[start:start + n]
-        if len(fenster) < n:
+    for start in range(0, max(1, laenge_min - n), max(1, int(schritt * fs))):
+        fenster_je_kanal = [k[start:start + n] for k in kanaele]
+        if any(len(w) < n for w in fenster_je_kanal):
             break
-        if float(np.percentile(np.abs(fenster), 99)) > amp_grenze:
+        if any(float(np.percentile(np.abs(w), 99)) > amp_grenze for w in fenster_je_kanal):
             continue
-        f_e, p_e = _compute_psd(fenster, fs, amp_thresh_uv=9999.0)
+        f_e, p_e = psd_mittel(fenster_je_kanal, fs, amp_thresh_uv=9999.0)
         if p_e is None:
             continue
         hz = _peak_freq(f_e, p_e, lo, hi)

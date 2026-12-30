@@ -63,8 +63,14 @@ def _eeg_metrics(edf, edf_path, segments=None, window_hint_segments=None):
         return _clean_sig(s, sf, segments) if corrected else s
 
     o1, o2, f3, f4 = raw("O1"), raw("O2"), raw("F3"), raw("F4")
+    # Für alles Spektrale die Einzelkanäle, nicht das Spannungsmittel: `_compute_bandpower`
+    # mittelt die Leistungsspektren. Sonst löschen sich gegenphasige O1/O2-Anteile aus und
+    # die Bandleistung fällt bis auf 0 (Review R8, Punkt 1.10, gemessen 29.12.2026).
+    post_kanaele = [s for s in (o1, o2) if s is not None]
+    ant_kanaele = [s for s in (f3, f4) if s is not None]
+    # Das Spannungsmittel bleibt für die nichtlinearen Zeitbereichsmaße (SampEn,
+    # Permutationsentropie, LZC) — die brauchen eine Spur, dort ist es sachlich richtig.
     post = (o1 + o2) / 2 if o1 is not None and o2 is not None else (o1 if o1 is not None else o2)
-    ant = (f3 + f4) / 2 if f3 is not None and f4 is not None else (f3 if f3 is not None else f4)
     m = {}
     if post is None:
         return m
@@ -82,7 +88,7 @@ def _eeg_metrics(edf, edf_path, segments=None, window_hint_segments=None):
         # entfernt wird) — vermeidet, ein artefaktbelastetes Fenster als "repräsentativ"
         # auszuwählen, exakt wie im Visual Report.
         from analysis.glory_report import _best_alpha_window
-        _bt, _wl = _best_alpha_window(post, sf, dur, window_hint_segments or [])
+        _bt, _wl = _best_alpha_window(post_kanaele, sf, dur, window_hint_segments or [])
         if _bt is not None:
             t0, t1 = _bt, _bt + _wl
             m["fenster"] = (t0, t1, "alpha")
@@ -93,14 +99,14 @@ def _eeg_metrics(edf, edf_path, segments=None, window_hint_segments=None):
         # sauberen 60-s-Abschnitte (Review R7, 02.10.2026). Ändert die Werte oben nicht.
         try:
             from analysis.eeg_course import representative_course
-            m["verlauf"] = representative_course(post, sf, window_hint_segments or [])
+            m["verlauf"] = representative_course(post_kanaele, sf, window_hint_segments or [])
         except Exception:
             logging.getLogger(__name__).warning("Verlauf nicht berechenbar", exc_info=True)
 
-    bp_p, fp, pp, ap_p = _compute_bandpower(post, sf, t0, t1)
+    bp_p, fp, pp, ap_p = _compute_bandpower(post_kanaele, sf, t0, t1)
     if not bp_p:
         return m
-    res_a = _compute_bandpower(ant, sf, t0, t1) if ant is not None else (None,)
+    res_a = _compute_bandpower(ant_kanaele, sf, t0, t1) if ant_kanaele else (None,)
     bp_a = res_a[0] if res_a and res_a[0] else {}
     ap_a = res_a[3] if res_a and res_a[0] else float("nan")
     tp = sum(bp_p.values()) or 1

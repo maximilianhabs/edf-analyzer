@@ -102,6 +102,20 @@ weisen die Reports den **Verlauf** aus (`analysis/eeg_course.py`): dieselben Ken
 sauberem, nicht überlappendem 60-s-Abschnitt, als Median und 25.–75. Perzentil. Weichen
 Hauptfenster und Median deutlich ab, war die Aufnahme nicht durchgehend wie im besten Abschnitt.
 
+### 3a. Kanalkombination — Spektren mitteln, nicht Spannungen
+
+Posteriore Kennwerte stammen aus O1 **und** O2, anteriore aus F3 und F4. Gemittelt werden
+dabei die **Leistungsspektren der Einzelkanäle** (`analysis.spectral.psd_mittel`), nicht die
+Zeitsignale. Der Unterschied entscheidet über die Zahl: zwei 10-Hz-Signale à 20 µV ergeben
+als Spannungsmittel bei 180° Phasenversatz eine Alpha-Bandleistung von 0 statt 200 µV²
+(gemessen 29.12.2026, Review R8 Punkt 1.10 — bis dahin rechneten die Reports genau so).
+
+Ein **gemitteltes Zeitsignal** wird weiter dort verwendet, wo eine Spur gebraucht wird: für
+die Rohkurvendarstellung und für die nichtlinearen Zeitbereichsmaße (Sample-/
+Permutationsentropie, Lempel-Ziv). Die Spektrogramm-Heatmaps der Konsensus-Ansicht sind
+ebenfalls zeitgemittelt; das steht in ihrer Bildunterschrift, und es wird kein Kennwert aus
+ihnen abgeleitet.
+
 ### 4. Leistungsspektrum
 
 ```

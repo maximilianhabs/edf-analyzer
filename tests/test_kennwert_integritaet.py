@@ -187,25 +187,26 @@ def test_alpha_bandleistung_trennt_die_faelle_ebenfalls(name, sig, hat_alpha):
     assert (anteil > 0.5) is hat_alpha, f"{name}: Anteil {anteil:.3f}"
 
 
-# ── Befund B: App mittelt Leistungsspektren, der Report mittelt Spannungen ───────────────
+# ── Befund B: App mittelte Leistungsspektren, der Report mittelte Spannungen ─────────────
+# Behoben 29.12.2026: alle spektralen Kennwerte laufen jetzt über `analysis.spectral.
+# psd_mittel` bzw. `views.report._compute_bandpower` mit Kanalliste. `d["post"]` bleibt als
+# gemitteltes ZEITsignal bestehen (Rohkurve, Fensterwahl, nichtlineare Zeitbereichsmaße).
 
 def _leistung_app(o1, o2):
-    """views/eeg_spectrum.py:360 — PSDs mitteln (dort ausdrücklich so begründet)."""
+    """views/eeg_spectrum.py::_fft_figure — PSDs mitteln (dort ausdrücklich so begründet)."""
     return float(np.mean([_band_power(*_psd(s), 8, 13) for s in (o1, o2)]))
 
 
 def _leistung_report(o1, o2):
-    """analysis/glory_report.py:197 — d["post"] = (o1 + o2) / 2."""
-    return _band_power(*_psd((o1 + o2) / 2), 8, 13)
+    """Der Weg, den die Reports gehen: analysis.spectral.psd_mittel über die Einzelkanäle."""
+    from analysis.spectral import psd_mittel
+    return _band_power(*psd_mittel([o1, o2], FS, amp_thresh_uv=9999.0), 8, 13)
 
 
 @pytest.mark.parametrize("grad", [45, 90, 135, 180])
-@pytest.mark.xfail(strict=True, reason=(
-    "Befund B, bestätigt 29.12.2026, noch nicht behoben: gemessen 0° → 200/200 µV², "
-    "90° → 200/100, 180° → 200/0. Die App mittelt PSDs und kommentiert ausdrücklich, dass "
-    "das Phasenauslöschung verhindert; der Report mittelt trotzdem Spannungen und "
-    "widerspricht damit der Begründung des Projekts selbst."))
 def test_report_und_app_melden_dieselbe_alpha_leistung(grad):
+    """Befund B, behoben. Gemessen vor dem Fix (Spannungsmittel im Report): 45° → 200/170,7,
+    90° → 200/100, 135° → 200/29,3, 180° → 200/0 µV². Jetzt phasenunabhängig 200/200."""
     o1 = AMPL * np.sin(2 * np.pi * 10 * T)
     o2 = AMPL * np.sin(2 * np.pi * 10 * T + np.deg2rad(grad))
     app, rep = _leistung_app(o1, o2), _leistung_report(o1, o2)
@@ -213,16 +214,55 @@ def test_report_und_app_melden_dieselbe_alpha_leistung(grad):
 
 
 def test_report_und_app_stimmen_bei_gleichphasigen_kanaelen_ueberein():
-    """Grenzt Befund B ein: ohne Phasenversatz ist beides gleich, der Fehler ist die Phase."""
+    """Gleichphasig stimmte auch vorher überein — der Fehler war allein die Phase."""
     o1 = AMPL * np.sin(2 * np.pi * 10 * T)
     assert _leistung_report(o1, o1.copy()) == pytest.approx(_leistung_app(o1, o1.copy()), rel=0.02)
 
 
-def test_gegenphasige_kanaele_loeschen_sich_im_report_aus():
-    """Dokumentiert den Istzustand als Beleg, nicht als Soll."""
+def test_gegenphasige_kanaele_loeschen_sich_nicht_mehr_aus():
+    """Der entscheidende Fall. Das Spannungsmittel steht als Gegenprobe daneben: es ergibt
+    weiterhin ~0 — nicht weil der Code falsch wäre, sondern weil Phasenauslöschung ein
+    physikalischer Effekt ist, dem man nur durch die Reihenfolge der Mittelung entgeht."""
     o1 = AMPL * np.sin(2 * np.pi * 10 * T)
-    assert _leistung_report(o1, -o1) < 1.0
-    assert _leistung_app(o1, -o1) > 100.0
+    assert _leistung_report(o1, -o1) == pytest.approx(AMPL ** 2 / 2, rel=0.05)
+    assert _band_power(*_psd((o1 + (-o1)) / 2), 8, 13) < 1.0
+
+
+def _edf_mit_gegenphasigem_okziput(ziel, grad=180):
+    """Kleine echte EDF-Datei: O1 und O2 gegenphasig, F3/F4 gleichphasig schwächer.
+
+    Nachgebaute Hilfsfunktionen können am echten Weg vorbeigehen — deshalb hier eine Datei
+    und der Aufruf der Report-Funktion selbst.
+    """
+    pyedflib = pytest.importorskip("pyedflib")
+    namen = ["O1", "O2", "F3", "F4"]
+    o1 = AMPL * np.sin(2 * np.pi * 10 * T)
+    daten = [o1, AMPL * np.sin(2 * np.pi * 10 * T + np.deg2rad(grad)),
+             5.0 * np.sin(2 * np.pi * 10 * T), 5.0 * np.sin(2 * np.pi * 10 * T)]
+    w = pyedflib.EdfWriter(str(ziel), len(namen), file_type=pyedflib.FILETYPE_EDFPLUS)
+    try:
+        w.setSignalHeaders([{"label": n, "dimension": "uV", "sample_frequency": FS,
+                             "physical_min": -500.0, "physical_max": 500.0,
+                             "digital_min": -32768, "digital_max": 32767,
+                             "transducer": "", "prefilter": ""} for n in namen])
+        w.writeSamples([d.copy() for d in daten])
+    finally:
+        w.close()
+    return {"data": np.array([d * 1e-6 for d in daten]), "sfreq": FS, "duration_s": DAUER,
+            "eeg_map": {n: i for i, n in enumerate(namen)},
+            "ch_idx": {n: i for i, n in enumerate(namen)}, "ecg_channels": []}
+
+
+def test_report_pfad_verliert_bei_gegenphasigem_okziput_keine_alpha_leistung(tmp_path):
+    """Über die echte Report-Funktion, nicht über Hilfsfunktionen: `_eeg_metrics` liefert die
+    Werte für PDF und Excel. Vor dem Fix war die absolute Alpha-Leistung posterior ~0 µV² und
+    der relative Alphaanteil fiel entsprechend zusammen."""
+    from analysis.report_export import _eeg_metrics
+    ziel = tmp_path / "gegenphasig.edf"
+    edf = _edf_mit_gegenphasigem_okziput(ziel)
+    m = _eeg_metrics(edf, str(ziel))
+    assert m["abs_post"]["Alpha"] == pytest.approx(AMPL ** 2 / 2, rel=0.1), m["abs_post"]
+    assert m["rel_post"]["Alpha"] > 90.0, m["rel_post"]
 
 
 # ── Befund E: Bandgrenzen verlieren Leistung durch trapezoid auf Teilmengen ──────────────
